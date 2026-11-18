@@ -1171,6 +1171,36 @@
   - GUI 站点字段表还没有备用选择器编辑列，暂时手写 YAML；
   - 差异窗口只看最近一轮，没有历史时间线。
 
+### 2026-11-18 · 虚拟环境瘦身与离线打包
+
+- **目标**：本地仓库从 631 MB 降到百兆级，同时不破坏测试、打包和系统体检。
+- **做了什么**：
+  - 重建 `.venv`（Python 3.12.14），只装 `requirements.txt` / `requirements-dev.txt`
+    真正用到的包：requests、beautifulsoup4、lxml、PyYAML、PyMySQL、websocket-client，
+    加 ruff / pillow / pyinstaller；`site-packages` 从 502 MB 降到 81.7 MB。
+  - 清掉历史残留：Playwright、PyMuPDF、onnxruntime、numpy、imageio-ffmpeg、networkx 等。
+    代码只用系统 Edge / Chrome 的 CDP（`crawler/cdp.py`），运行时不需要浏览器依赖。
+  - `build_exe.ps1` 增加 `-ForceDeps`：依赖能 import 就跳过联网安装，代理或镜像卡住时
+    也能打包；依赖缺失时才回落到原来的 `pip install`。
+  - 新增 `tools/fetch_wheels.ps1`：走本地代理从 PyPI 解析并下载 wheel，再
+    `pip install --no-index --no-deps` 离线安装，绕开 pip 在本机长时间卡死的问题。
+  - `.gitignore` 补 `.venv.old/`、`.tmp_pip/`、`pip-*/`（pip 中断留下的临时目录）、
+    `.venv-freeze-old.txt`。
+- **关键决定**：
+  - 只动 `.venv` 和构建脚本，不碰 `design/`、`.screenshots/`、`WebCrawler/`、`data/`；
+  - 删旧环境前先跑全量测试、ruff、冒烟、重新打包、体检，确认新环境完整；
+  - 打包脚本依赖齐全时不再联网，避免构建被网络问题卡死。
+- **验证（2026-11-18）**：
+  - 483 个离线测试通过；ruff 全绿；`python launcher_gui.py --smoke` 退出码 0。
+  - 用新环境重新打包 `WebCrawler/WebCrawler.exe`（21.3 MB，原 22.7 MB）；
+    `--cli --version` 输出 1.30.0，`--cli list`、`--cli check-config` 正常。
+  - `tools/health_check.py --scheduler` 30/30 通过（本次外网正常，无跳过）；
+    `docs/health-check.md` 已同步。
+  - 项目目录 631 MB → 143 MB（保留 `design/` 11.5 MB 与成品 `WebCrawler/` 22.7 MB）。
+- **未决 / 下次入口**：
+  - 新机器重建环境建议先跑 `tools/fetch_wheels.ps1`，直接 `pip install` 在本机会卡；
+  - 安装包未构建：本机没装 Inno Setup 6（ISCC），需要时再装并跑 `build_exe.ps1`。
+
 ### 条目模板
 
 ```

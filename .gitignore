@@ -1,4 +1,6 @@
 .venv/
+.venv.old/
+.tmp_pip/
 __pycache__/
 *.py[cod]
 .pytest_cache/
@@ -8,6 +10,9 @@ data/
 settings.json
 .screenshots/
 .tmp/
+# pip 被中断后会在项目根目录留下这些临时目录
+pip-*/
+.venv-freeze-old.txt
 
 # PyInstaller 产物（成品目录用显眼的 WebCrawler/）
 build/

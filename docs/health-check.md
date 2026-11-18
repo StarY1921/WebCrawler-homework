@@ -1,16 +1,16 @@
 # 系统体检报告
 
-- 时间：2026-11-17 14:56
+- 时间：2026-11-18 23:37
 - 版本：1.30.0
 - 打包版：D:\ForUse\use\code\web-crawler\WebCrawler\WebCrawler.exe
-- 结果：**29/29** 项通过（1 项跳过）
+- 结果：**30/30** 项通过
 
 | 结果 | 检查项 | 详情 |
 |---|---|---|
 | ✅ | 打包版版本号 | crawler 1.30.0 |
 | ✅ | 打包版 --smoke | exit=0 |
 | ✅ | 干净目录首次启动 | exit=0 config=True |
-| ⏭️ | 预设 quotes | 域名无法解析（本地 DNS / 上游问题，已跳过） |
+| ✅ | 预设 quotes | exit=0 items=3 errors=0 |
 | ✅ | 预设 books | exit=0 items=3 errors=0 |
 | ✅ | 预设 github_search | exit=0 items=2 errors=0 |
 | ✅ | 预设 stackoverflow_search | exit=0 items=2 errors=0 |

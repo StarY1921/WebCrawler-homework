@@ -15,6 +15,11 @@
 # 注意：pip 会往 stderr 写"检查新版本失败"之类的警告，
 # 如果这里用 Stop，PowerShell 5.1 会把警告当成错误直接中断。
 # 所以统一用 Continue，再显式检查 $LASTEXITCODE。
+param(
+    # 依赖已就绪时跳过联网安装，代理或镜像不稳的环境也能直接打包
+    [switch]$ForceDeps
+)
+
 $ErrorActionPreference = "Continue"
 Set-Location $PSScriptRoot
 
@@ -36,14 +41,26 @@ if (Get-Command icacls -ErrorAction SilentlyContinue) {
     & icacls $python /setintegritylevel Medium | Out-Null
 }
 
-Write-Host "安装运行依赖 ..."
-& $python -m pip install --quiet --upgrade pip
-& $python -m pip install --quiet -r requirements.txt
-if ($LASTEXITCODE -ne 0) { throw "安装运行依赖失败（exit $LASTEXITCODE）" }
+# 依赖齐全时跳过联网安装：pip 在代理 / 镜像不稳的环境里可能长时间卡住，
+# 已经装好的机器离线也能直接打包。想强制重装就加 -ForceDeps。
+$depsReady = $false
+if (-not $ForceDeps) {
+    & $python -c "import requests, bs4, yaml, lxml, pymysql, websocket, PyInstaller" 2>$null
+    $depsReady = ($LASTEXITCODE -eq 0)
+}
 
-Write-Host "安装打包工具 PyInstaller ..."
-& $python -m pip install --quiet "pyinstaller>=6.0"
-if ($LASTEXITCODE -ne 0) { throw "安装 PyInstaller 失败（exit $LASTEXITCODE）" }
+if ($depsReady) {
+    Write-Host "依赖已就绪，跳过联网安装（要强制重装请加 -ForceDeps）"
+} else {
+    Write-Host "安装运行依赖 ..."
+    & $python -m pip install --quiet --upgrade pip
+    & $python -m pip install --quiet -r requirements.txt
+    if ($LASTEXITCODE -ne 0) { throw "安装运行依赖失败（exit $LASTEXITCODE）" }
+
+    Write-Host "安装打包工具 PyInstaller ..."
+    & $python -m pip install --quiet "pyinstaller>=6.0"
+    if ($LASTEXITCODE -ne 0) { throw "安装 PyInstaller 失败（exit $LASTEXITCODE）" }
+}
 
 # 重建前先把用户数据搬到临时目录：下面 Remove-Item 会连成品目录里的
 # settings.json（窗口位置、上次参数）和 data（已抓取的 CSV/JSONL）一起删掉。
