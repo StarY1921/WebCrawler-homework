@@ -22,6 +22,10 @@ SNAPSHOT_VERSION = 2
 MAX_ENTRIES = 200_000
 MAX_VALUE_CHARS = 300
 MAX_REPORT_ITEMS = 200
+# 变更历史：每次比较追加一行，超过上限裁剪，界面「历史」列表用
+MAX_HISTORY = 100
+TRIM_HISTORY_AT = 150
+HISTORY_ITEMS = 20
 
 
 @dataclass
@@ -71,6 +75,78 @@ def changes_path(base_path: str | Path) -> Path:
     if base.suffix.lower() in (".csv", ".jsonl", ".sqlite3", ".db", ".xlsx"):
         base = base.with_suffix("")
     return base.with_name(f"{base.name}.changes.json")
+
+
+def history_path(base_path: str | Path) -> Path:
+    """变更历史：`<前缀>.changes.history.jsonl`，一行一轮，最新的在最后。"""
+    base = Path(base_path)
+    if base.suffix.lower() in (".csv", ".jsonl", ".sqlite3", ".db", ".xlsx"):
+        base = base.with_suffix("")
+    return base.with_name(f"{base.name}.changes.history.jsonl")
+
+
+def read_change_history(base_path: str | Path, limit: int = 50) -> List[Dict[str, Any]]:
+    """读取变更历史，最新的在前；坏行跳过。limit<=0 表示全部。"""
+    path = history_path(base_path)
+    entries: List[Dict[str, Any]] = []
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    for line in lines:
+        text = line.strip()
+        if not text:
+            continue
+        try:
+            raw = json.loads(text)
+        except ValueError:
+            continue
+        if isinstance(raw, dict):
+            entries.append(raw)
+    entries.reverse()
+    if limit > 0:
+        entries = entries[:limit]
+    return entries
+
+
+def _append_history(
+    base_path: str | Path, report: ChangeReport, site_key: str
+) -> None:
+    """把本轮摘要追加到历史文件；列表字段各截断到 HISTORY_ITEMS 条。"""
+    entry = {
+        "at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "site": site_key,
+        "total": report.total,
+        "added": report.added,
+        "changed": report.changed,
+        "baseline": report.baseline,
+        "added_keys": list(report.added_keys[:HISTORY_ITEMS]),
+        "changed_items": [
+            {"key": item.key, "fields": dict(list(item.fields.items())[:5])}
+            for item in report.changed_items[:HISTORY_ITEMS]
+        ],
+    }
+    path = history_path(base_path)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        _trim_history(path)
+    except OSError:
+        pass
+
+
+def _trim_history(path: Path) -> None:
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return
+    if len(lines) <= TRIM_HISTORY_AT:
+        return
+    try:
+        path.write_text("\n".join(lines[-MAX_HISTORY:]) + "\n", encoding="utf-8")
+    except OSError:
+        pass
 
 
 def item_key(
@@ -223,6 +299,7 @@ def _write_report(base_path: str | Path, report: ChangeReport, site_key: str) ->
         **report.to_dict(),
     }
     _atomic_json(changes_path(base_path), payload)
+    _append_history(base_path, report, site_key)
 
 
 def _atomic_json(path: Path, payload: Dict[str, Any]) -> None:

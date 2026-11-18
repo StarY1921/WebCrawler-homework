@@ -479,6 +479,141 @@ def check_page_actions() -> Result:
     return Result("页面动作点击加载更多", proc.returncode == 0 and rows == 3, detail)
 
 
+def check_admin_cli() -> list[Result]:
+    """运行历史 / 任务健康 / 配置导出 / API 令牌：几秒能跑完的管理类命令。"""
+    folder = OUT / "admin"
+    if folder.exists():
+        shutil.rmtree(folder)
+    config_dir = folder / "config"
+    config_dir.mkdir(parents=True)
+    config = config_dir / "sites.yaml"
+    config.write_text(
+        """sites:
+  demo:
+    name: 体检演示
+    start_urls: ["https://example.com/list"]
+    list:
+      container: "div.item"
+      fields:
+        title: "h2"
+    output: "data/demo"
+""",
+        encoding="utf-8",
+    )
+    (folder / "settings.json").write_text(
+        json.dumps(
+            {
+                "scheduled_tasks": [
+                    {
+                        "name": "体检任务",
+                        "task_name": "WebCrawler_health",
+                        "site": "demo",
+                        "kind": "crawl",
+                        "frequency": "daily",
+                        "time": "09:00",
+                    }
+                ]
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    results: list[Result] = []
+
+    proc = run(
+        [str(EXE), "--cli", "-c", str(config), "tasks", "--json"], cwd=folder
+    )
+    try:
+        payload = json.loads(proc.stdout)
+        task_count = len(payload.get("tasks") or [])
+    except ValueError:
+        task_count = -1
+    results.append(
+        Result(
+            "任务健康命令",
+            proc.returncode == 0 and task_count == 1,
+            f"exit={proc.returncode} tasks={task_count}",
+        )
+    )
+
+    dest = folder / "backup.yaml"
+    proc = run(
+        [str(EXE), "--cli", "-c", str(config), "config", "export", str(dest)],
+        cwd=folder,
+    )
+    exported = dest.is_file() and "sites:" in dest.read_text(encoding="utf-8")
+    results.append(
+        Result(
+            "站点配置导出",
+            proc.returncode == 0 and exported,
+            f"exit={proc.returncode} file={dest.is_file()}",
+        )
+    )
+
+    proc = run(
+        [str(EXE), "--cli", "-c", str(config), "api", "--print-token"], cwd=folder
+    )
+    token = ""
+    for line in (proc.stdout or "").splitlines():
+        if line.startswith("令牌："):
+            token = line.split("：", 1)[1].strip()
+    results.append(
+        Result(
+            "本地 API 令牌",
+            proc.returncode == 0 and len(token) == 32,
+            f"exit={proc.returncode} token_len={len(token)}",
+        )
+    )
+    return results
+
+
+def check_quality_report() -> Result:
+    """字段质量报告 + 变更历史：本地服务跑两轮，检查文件与历史行。"""
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    folder = OUT / "quality"
+    if folder.exists():
+        shutil.rmtree(folder)
+    config_dir = folder / "config"
+    config_dir.mkdir(parents=True)
+    config = config_dir / "sites.yaml"
+    config.write_text(
+        f"""sites:
+  demo:
+    name: 体检质量
+    start_urls: ["http://127.0.0.1:{port}/multi"]
+    respect_robots: false
+    unique_by: ["text"]
+    list:
+      container: "div.item"
+      fields:
+        text: "span"
+    output: "{(folder / 'out').as_posix()}"
+""",
+        encoding="utf-8",
+    )
+    detail = ""
+    ok = False
+    try:
+        for _round in range(2):
+            proc = run(
+                [str(EXE), "--cli", "-c", str(config), "run", "demo", "-f", "jsonl"],
+                cwd=folder,
+            )
+        out = folder / "out"
+        quality = out.with_name(out.name + ".quality.json")
+        history = out.with_name(out.name + ".changes.history.jsonl")
+        lines = (
+            history.read_text(encoding="utf-8").splitlines() if history.is_file() else []
+        )
+        ok = proc.returncode == 0 and quality.is_file() and len(lines) >= 2
+        detail = f"exit={proc.returncode} quality={quality.is_file()} history={len(lines)}"
+    finally:
+        server.shutdown()
+    return Result("质量报告与变更历史", ok, detail)
+
+
 def check_config_static() -> Result:
     """check-config 静态体检：警告不改退出码，--strict 才失败。"""
     folder = OUT / "config-check"
@@ -836,6 +971,8 @@ def main() -> int:
     results.extend(check_multi_post())
     results.extend(check_accounts_fallback())
     results.append(check_page_actions())
+    results.extend(check_admin_cli())
+    results.append(check_quality_report())
     results.append(check_config_static())
     results.append(check_cursor())
     results.append(check_xlsx())

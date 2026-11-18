@@ -49,6 +49,7 @@ from .config_check import (
 from .alerts import ALERT_MODES, AlertError, send_alert, should_alert
 from .failures import FailureStore, failure_path
 from .fetcher import Fetcher
+from .history import record_run
 from .http_cache import cache_path_for
 from .login import login_site, login_state_path, state_base_dir, state_cookies, state_summary
 from .paths import bundled_root, resolve_config
@@ -144,6 +145,17 @@ def _add_account_args(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_run_source_args(parser: argparse.ArgumentParser) -> None:
+    """内部参数：谁触发了这次运行（运行历史 / 任务健康面板用）。"""
+    parser.add_argument(
+        "--run-source", choices=("cli", "gui", "scheduled", "api"), default="cli",
+        help=argparse.SUPPRESS,
+    )
+    parser.add_argument(
+        "--task-name", default="", help=argparse.SUPPRESS,
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="crawler",
@@ -205,6 +217,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="登录态 JSON（crawler login 生成）；默认自动使用 data/<站点>.storage.json",
     )
     _add_account_args(run)
+    _add_run_source_args(run)
     run.add_argument(
         "--ua-pool", action="append", metavar="UA",
         help="UA 池，可重复；按请求随机切换（与 --user-agent 同时给出时以单个 UA 为准）",
@@ -278,6 +291,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="登录态 JSON；不填时自动使用 data/<站点>.storage.json",
     )
     _add_account_args(retry)
+    _add_run_source_args(retry)
     retry.add_argument(
         "--mysql", action="store_true",
         help="同时把补跑结果写回 MySQL（-f mysql 的任务用）",
@@ -308,6 +322,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="登录态 JSON；不填时自动使用 data/<站点>.storage.json",
     )
     _add_account_args(refresh)
+    _add_run_source_args(refresh)
     refresh.add_argument("-c", "--config", **_COMMON_AFTER)
     refresh.add_argument("-v", "--verbose", action="store_true", default=argparse.SUPPRESS)
 
@@ -367,6 +382,43 @@ def build_parser() -> argparse.ArgumentParser:
     accounts.add_argument("-c", "--config", **_COMMON_AFTER)
     accounts.add_argument("-v", "--verbose", action="store_true", default=argparse.SUPPRESS)
 
+    tasks = sub.add_parser(
+        "tasks", help="定时任务健康：上次运行、条数、失败与是否超期"
+    )
+    tasks.add_argument("--json", action="store_true", help="以 JSON 输出")
+    tasks.add_argument(
+        "--check-system", action="store_true",
+        help="同时核对 Windows 计划任务是否存在（会调一次 PowerShell）",
+    )
+    tasks.add_argument("-c", "--config", **_COMMON_AFTER)
+    tasks.add_argument("-v", "--verbose", action="store_true", default=argparse.SUPPRESS)
+
+    api = sub.add_parser(
+        "api", help="启动本地 HTTP API（只监听本机，Bearer 令牌鉴权）"
+    )
+    api.add_argument("--host", default="127.0.0.1", help="监听地址（默认 127.0.0.1）")
+    api.add_argument("--port", type=int, default=8799, help="监听端口（默认 8799）")
+    api.add_argument("--token", default="", help="指定令牌；留空则读取/生成本机令牌文件")
+    api.add_argument(
+        "--print-token", action="store_true", help="只打印地址与令牌后退出"
+    )
+    api.add_argument("-c", "--config", **_COMMON_AFTER)
+    api.add_argument("-v", "--verbose", action="store_true", default=argparse.SUPPRESS)
+
+    config_cmd = sub.add_parser("config", help="站点配置导入 / 导出")
+    config_cmd.add_argument(
+        "action", choices=("export", "import"), help="export=导出，import=导入"
+    )
+    config_cmd.add_argument("path", nargs="?", help="导出目标或导入来源（YAML）")
+    config_cmd.add_argument(
+        "--replace", action="store_true", help="导入时整体替换，而不是按 key 合并"
+    )
+    config_cmd.add_argument(
+        "--keep-existing", action="store_true", help="导入时保留同名站点，只添加新站点"
+    )
+    config_cmd.add_argument("-c", "--config", **_COMMON_AFTER)
+    config_cmd.add_argument("-v", "--verbose", action="store_true", default=argparse.SUPPRESS)
+
     return parser
 
 
@@ -408,6 +460,12 @@ def main(argv: Optional[list[str]] = None) -> int:
         return _cmd_list(config)
     if args.command == "check-config":
         return _cmd_check_config(config, args)
+    if args.command == "tasks":
+        return _cmd_tasks(args)
+    if args.command == "api":
+        return _cmd_api(args)
+    if args.command == "config":
+        return _cmd_config(args)
 
     try:
         site = config.get(args.site)
@@ -458,6 +516,102 @@ def _width(text: str) -> int:
 
 def _pad(text: str, width: int) -> str:
     return text + " " * max(0, width - _width(text))
+
+
+def _cmd_tasks(args: argparse.Namespace) -> int:
+    """定时任务健康：配置 + 运行历史，可选核对系统计划任务。"""
+    from .scheduler import list_task_names
+    from .task_health import (
+        format_task_table,
+        load_scheduled_tasks,
+        task_health,
+    )
+
+    base_dir = state_base_dir(Path(str(args.config)))
+    tasks = load_scheduled_tasks(base_dir)
+    registered = list_task_names() if getattr(args, "check_system", False) else None
+    rows = task_health(base_dir, tasks=tasks, registered=registered)
+    if getattr(args, "json", False):
+        print(
+            json.dumps(
+                {"tasks": rows, "history_file": str(base_dir / "data" / "run-history.jsonl")},
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 0
+    print(format_task_table(rows))
+    print()
+    print(f"运行历史：{base_dir / 'data' / 'run-history.jsonl'}")
+    if registered is None:
+        print("提示：加 --check-system 可核对 Windows 计划任务是否还在。")
+    return 0
+
+
+def _cmd_api(args: argparse.Namespace) -> int:
+    """启动本地 HTTP API（前台阻塞，Ctrl+C 停止）。"""
+    from .api import ApiServer, load_or_create_token
+
+    base_dir = state_base_dir(Path(str(args.config)))
+    token = str(getattr(args, "token", "") or "").strip() or load_or_create_token(
+        base_dir
+    )
+    host = str(getattr(args, "host", "127.0.0.1") or "127.0.0.1")
+    port = int(getattr(args, "port", 8799) or 8799)
+    if getattr(args, "print_token", False):
+        print(f"地址：http://{host}:{port}")
+        print(f"令牌：{token}")
+        return 0
+    if host not in ("127.0.0.1", "localhost", "::1"):
+        print(
+            f"警告：API 监听 {host}，同一网络的其他设备也能访问；"
+            "请确认令牌没有泄露，并只在可信网络使用。",
+            file=sys.stderr,
+        )
+    server = ApiServer(base_dir, Path(str(args.config)), host=host, port=port, token=token)
+    print(f"本地 API 已启动：http://{host}:{port}")
+    print(f"令牌：{token}")
+    print("端点：/health /sites /tasks /history /run /jobs；Ctrl+C 停止。")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\n已停止本地 API。")
+    return 0
+
+
+def _cmd_config(args: argparse.Namespace) -> int:
+    from .config_io import export_config, import_config
+
+    target = str(getattr(args, "path", "") or "").strip()
+    if not target:
+        print(
+            "用法：crawler config export <文件> / crawler config import <文件>",
+            file=sys.stderr,
+        )
+        return 2
+    config_path = Path(str(args.config))
+    try:
+        if args.action == "export":
+            summary = export_config(config_path, Path(target))
+            print(f"已导出 {summary['sites']} 个站点到：{Path(target)}")
+        else:
+            summary = import_config(
+                config_path,
+                Path(target),
+                replace=bool(getattr(args, "replace", False)),
+                keep_existing=bool(getattr(args, "keep_existing", False)),
+            )
+            print(
+                f"导入完成：新增 {summary['added']}，覆盖 {summary['updated']}，"
+                f"跳过 {summary['skipped']}；当前共 {summary['total']} 个站点"
+            )
+        return 0
+    except ConfigError as exc:
+        print(f"配置错误：{exc}", file=sys.stderr)
+        return 1
+    except OSError as exc:
+        print(f"读写失败：{exc}", file=sys.stderr)
+        return 1
 
 
 def _cmd_list(config: AppConfig) -> int:
@@ -934,6 +1088,7 @@ def _cmd_refresh(site: SiteConfig, args: argparse.Namespace) -> int:
         return 1
 
     print(f"刷新完成：HTTP {resp.status}；登录态：{state}")
+    _record_history(site, args, kind="refresh", ok=True, note="登录态保活")
     return 0
 
 
@@ -1057,6 +1212,44 @@ def _cmd_cookies(site: SiteConfig, args: argparse.Namespace) -> int:
             f"{_cookie_flags(cookie)}"
         )
     return 0
+
+
+def _record_history(
+    site: SiteConfig,
+    args: argparse.Namespace,
+    *,
+    kind: str,
+    ok: bool,
+    items: int = 0,
+    errors: int = 0,
+    elapsed: float = 0.0,
+    added: int = 0,
+    changed: int = 0,
+    note: str = "",
+) -> None:
+    """写一条运行历史；任何异常都不能影响抓取结果。"""
+    try:
+        base_dir = state_base_dir(
+            Path(str(getattr(args, "config", "config/sites.yaml")))
+        )
+        record_run(
+            base_dir,
+            kind=kind,
+            site=site.key,
+            ok=ok,
+            items=items,
+            errors=errors,
+            elapsed=elapsed,
+            added=added,
+            changed=changed,
+            output=str(getattr(args, "out", "") or site.output),
+            source=str(getattr(args, "run_source", "cli") or "cli"),
+            task=str(getattr(args, "task_name", "") or ""),
+            keyword=str(getattr(args, "keyword", "") or ""),
+            note=note,
+        )
+    except Exception:  # noqa: BLE001 - 历史是附加能力
+        logger.debug("写入运行历史失败", exc_info=True)
 
 
 def _cmd_run(site: SiteConfig, args: argparse.Namespace) -> int:
@@ -1236,9 +1429,20 @@ def _cmd_run(site: SiteConfig, args: argparse.Namespace) -> int:
         except AlertError as exc:
             logger.warning("告警未发送：%s", exc)
     # Non-zero when nothing was written and at least one page-level error occurred
-    if stats.items == 0 and stats.errors > 0:
-        return 1
-    return 0
+    exit_code = 1 if (stats.items == 0 and stats.errors > 0) else 0
+    _record_history(
+        site,
+        args,
+        kind="run",
+        ok=exit_code == 0,
+        items=stats.items,
+        errors=stats.errors,
+        elapsed=stats.elapsed,
+        added=stats.added,
+        changed=stats.changed,
+        note="dry-run" if args.dry_run else "",
+    )
+    return exit_code
 
 
 def _cmd_retry(site: SiteConfig, args: argparse.Namespace) -> int:
@@ -1328,7 +1532,17 @@ def _cmd_retry(site: SiteConfig, args: argparse.Namespace) -> int:
         for item in files:
             print(f"  - {item}")
     print("=" * 68)
-    return 0 if result.remaining == 0 else 1
+    exit_code = 0 if result.remaining == 0 else 1
+    _record_history(
+        site,
+        args,
+        kind="retry",
+        ok=exit_code == 0,
+        items=result.ok + len(result.new_updates),
+        errors=result.failed,
+        note=f"剩余 {result.remaining}",
+    )
+    return exit_code
 
 
 def _print_summary(

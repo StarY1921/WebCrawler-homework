@@ -17,9 +17,9 @@
 
 ## 1. 当前基线（2026-11-08）
 
-- 版本：`1.31.0`（2026-11-18）：页面动作（actions / detail_actions）+ 登录人工接管；
-  选择器自愈与变更差异保持 1.30.0。
-- 下一版：`1.31.1`（修复与完善）；不兼容改动才升 `2.0.0`。
+- 版本：`1.32.0`（2026-11-19）：运行历史与任务健康、本地 API、变更历史、
+  配置导入导出、waitfor / 稳定滚动、登录态过期提醒；页面动作与登录接管保持 1.31.0。
+- 下一版：`1.32.1`（修复与完善）；不兼容改动才升 `2.0.0`。
 - 入口：`launcher_gui.py`（统一入口：默认图形界面，`--cli` 命令行）；成品在 `WebCrawler/`。
 - 内核：`crawler/config.py` → `fetcher.py` → `parser.py` → `spider.py` → `pipeline.py` / `storage.py` / `storage_mysql.py`；界面在 `crawler/ui/`，只调用内核 API。
 - B 站：`crawler/bilibili.py` 负责匿名 buvid 获取与风控识别，`Fetcher` 在首次请求
@@ -37,6 +37,16 @@
   成功标记 / 离开登录页 / 手动「已完成」/ 取消 Event 结束，再把 Cookie 与
   localStorage 写进该账号的 storage_state；界面 `crawler/ui/login_takeover.py`，
   CLI 用 `accounts login --takeover`。不识别、不绕过验证码。
+- 可观测：`crawler/history.py` 写 `data/run-history.jsonl`（CLI / GUI / 计划任务 /
+  API 都记）；`crawler/task_health.py` 把任务描述与最近运行拼成健康表，
+  界面 `crawler/ui/health_dialog.py` 与 CLI `tasks` / API `/tasks` 共用。
+- 本地 API：`crawler/api.py` 只用标准库 `ThreadingHTTPServer`，Bearer 令牌在
+  `data/api-token.txt`；抓取以子进程执行，任务记录在 `data/api-jobs.json`；
+  内嵌启动用 `start_embedded_api` / `stop_embedded_api`（设置面板控制）。
+- 变更历史：`crawler/snapshot.py` 每轮追加 `.changes.history.jsonl`（保留 100 轮），
+  界面变更窗口左侧时间线读取。
+- 配置迁移：`crawler/config_io.py` 导出 / 导入 `defaults + sites`，
+  `--keep-existing` / `--replace` 两种策略，写回前用临时目录跑 `load_config` 验证。
 - 一句话建任务：`crawler/task_intent.py` 用本地规则解析频率 / 时间 / 站点 / 关键词 / 告警，
   `crawler/ui/task_confirm.py` 负责预填确认；创建仍走 `crawler/scheduler.py`，不调用大模型。
 - 一键抓：`crawler/ui/quick_crawl.py` 负责 URL 输入、自动识别与候选选择；识别逻辑复用
@@ -1254,6 +1264,52 @@
   - 接管登录只在账号窗口和 CLI 里有入口，定时任务失败后不会自动弹窗（无人值守时
     也没人能点），后续可加「登录态即将过期」提醒；
   - 详情页动作目前不支持「等某个元素出现再点」，需要的话下一版补 `waitfor 选择器`。
+
+### 2026-11-19 · 可观测、本地 API 与配置迁移（1.32.0）
+
+- **目标**：负责人一句话「全部动工」，把路线图剩余项一次做完：本地 API、
+  任务健康面板、变更历史、配置导入导出，外加之前列的三个边界
+  （`waitfor` 动作、滚动到底自动判定、登录态过期提醒）。
+- **做了什么**：
+  - `history.py`：运行历史 JSONL，`record_run` / `read_history` /
+    `last_by_task`，超过 650 行重写保留 500 条；所有失败静默，不影响抓取。
+  - CLI 记录历史：`run` / `retry` / `refresh` 结束写一条；计划任务命令追加
+    `--run-source scheduled --task-name`，界面与 API 分别记 `gui` / `api`。
+  - `task_health.py`：状态机（missing / never / fail / warn / stale / ok），
+    按频率 2.5 倍判断超期；CLI `tasks`、API `/tasks`、界面面板共用。
+  - `api.py`：标准库 HTTP 服务 + Bearer 令牌；`/run` 起子进程抓取并记录
+    `items / errors / log_tail`；令牌与任务都落在 `data/`。
+  - GUI：设置面板新增「本地 API」（启停、端口、复制令牌、随程序启动）和
+    「站点配置迁移」（导出 / 导入 + 立即刷新站点）；定时任务面板新增
+    「任务健康」；变更窗口新增左侧时间线；登录卡片 3 天内到期加提醒。
+  - `actions.py`：`waitfor`（轮询元素，`timeout` 默认 10s）与
+    `scroll stable`（滚到底后比较 `scrollHeight`，不再增长就停）。
+  - `config_io.py`：导出带注释头的 YAML；导入先在临时目录 `load_config`
+    验证再写回，支持 keep-existing / replace。
+- **关键决定**：
+  - API 只监听回环地址、所有端点都要令牌；不提供改配置 / 删数据接口，
+    避免把本地抓取能力变成远程可写口子；
+  - 抓取用子进程而不是线程内调用：与 CLI 行为完全一致，API 进程不会被
+    一次抓取拖垮或污染状态；
+  - 任务健康不读 Windows 事件日志，用自建运行历史；`--check-system` /
+    面板后台才调一次 PowerShell 核对任务是否还在；
+  - 配置导入导出只搬 `defaults + sites`：账号 / 登录态是 DPAPI 本机加密，
+    抓取结果属于用户数据，都不适合随配置走；
+  - 变更历史与运行历史都用 JSONL 追加 + 定期裁剪，不引入数据库。
+- **验证**：
+  - 557 个离线测试通过（新增 39 个：历史 / 健康 / API 鉴权与端点 /
+    配置导入导出 / CLI 管理命令 / waitfor / 稳定滚动）。
+  - GUI 探针：设置面板、任务健康面板、变更历史窗口都能构建并刷新；
+    源码 `--smoke` 与打包版 `--smoke` 退出码 0。
+  - 系统体检 35 项：新增「任务健康命令」「站点配置导出」「本地 API 令牌」
+    「质量报告与变更历史」；本次 33 项通过、2 个外网预设（quotes / books）
+    因本地 DNS 跳过。
+- **未决 / 下次入口**：
+  - API 没有鉴权刷新 / 限流，本机脚本高频调用时要自己控制节奏；
+  - 任务健康只在打开面板 / 跑 `tasks` 时算，没有常驻告警（可后续接
+    Webhook 或托盘提醒）；
+  - 变更历史把每轮差异截断到 20 条，需要全量时仍看单轮 `.changes.json`；
+  - 配置导入导出不带账号，换机后账号仍需重新导入（DPAPI 不能跨用户解密）。
 
 ### 条目模板
 

@@ -128,7 +128,31 @@ class SettingsPanelMixin:
         }
 
     def _open_settings(self) -> None:
-        SettingsDialog(self.root, self.settings, self._apply_settings)
+        SettingsDialog(
+            self.root,
+            self.settings,
+            self._apply_settings,
+            base_dir=self.base_dir,
+            config_path=self.config_path,
+            on_config_changed=lambda: self._reload_sites(None),
+        )
+
+    def _start_embedded_api(self) -> None:
+        """按设置启动内嵌 API；端口占用时只写日志与运行记录。"""
+        from ..api import embedded_api, start_embedded_api
+
+        if embedded_api() is not None:
+            return
+        settings = self.settings
+        if settings is None or not settings.api_enabled:
+            return
+        server = start_embedded_api(
+            self.base_dir, self.config_path, port=settings.api_port
+        )
+        if server is not None:
+            self._append(
+                f"本地 API 已启动：{server.url}（令牌见 data/api-token.txt）"
+            )
 
     def _open_scheduler(self) -> None:
         settings = self.settings or Settings()

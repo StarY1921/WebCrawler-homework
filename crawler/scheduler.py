@@ -273,11 +273,19 @@ def build_cli_arguments(task: Dict[str, Any]) -> List[str]:
     out = str(task.get("out", "") or "").strip()
     fmt = str(task.get("format", "both") or "both").strip().lower()
 
+    def with_source(items: List[str]) -> List[str]:
+        """带上来源与任务名：运行历史和任务健康面板靠它按任务汇总。"""
+        items = list(items) + ["--run-source", "scheduled"]
+        name = str(task.get("task_name", "") or "").strip()
+        if name:
+            items.extend(["--task-name", name])
+        return items
+
     if kind == "refresh":
         args: List[str] = ["refresh", site_key]
         if storage_state:
             args.extend(["--storage-state", storage_state])
-        return args
+        return with_source(args)
     if kind == "retry":
         args = ["retry", site_key]
         if storage_state:
@@ -286,7 +294,7 @@ def build_cli_arguments(task: Dict[str, Any]) -> List[str]:
             args.extend(["-o", out])
         if fmt == "mysql":
             args.append("--mysql")
-        return args
+        return with_source(args)
 
     args = ["run", site_key]
     keyword = str(task.get("keyword", "") or "").strip()
@@ -324,7 +332,7 @@ def build_cli_arguments(task: Dict[str, Any]) -> List[str]:
             "--webhook", webhook,
             "--alert-on", str(task.get("alert_on", "fail") or "fail"),
         ])
-    return args
+    return with_source(args)
 
 
 def build_launch(
@@ -479,3 +487,39 @@ if ($task) {{ exit 0 }} else {{ exit 1 }}
 """
     ok, _message = _run_powershell(script, timeout=timeout)
     return ok
+
+
+def list_task_names(timeout: float = 20.0) -> List[str]:
+    """列出所有 WebCrawler_ 开头的计划任务名；失败返回空列表。
+
+    只调一次 PowerShell（而不是每个任务查一次），任务健康面板用。
+    """
+    if sys.platform != "win32":
+        return []
+    script = f"""$ProgressPreference = 'SilentlyContinue'
+Get-ScheduledTask -TaskName '{TASK_PREFIX}*' -ErrorAction SilentlyContinue |
+  Select-Object -ExpandProperty TaskName
+"""
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        proc = subprocess.run(
+            [
+                "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                "-OutputFormat", "Text", "-EncodedCommand", encoded,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            creationflags=flags,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if proc.returncode != 0:
+        return []
+    names: List[str] = []
+    for line in (proc.stdout or "").splitlines():
+        name = line.strip()
+        if name.startswith(TASK_PREFIX) and name not in names:
+            names.append(name)
+    return names

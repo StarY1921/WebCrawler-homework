@@ -56,14 +56,20 @@ import time
 from dataclasses import dataclass
 from typing import Any, List, Optional, Sequence, Tuple
 
-ACTIONS = ("click", "hover", "type", "press", "scroll", "wait")
-MODIFIER_RE = re.compile(r"(?:^|\s)(?:x(\d+)|wait\s+([0-9]+(?:\.[0-9]+)?))\s*$", re.I)
+ACTIONS = ("click", "hover", "type", "press", "scroll", "wait", "waitfor")
+MODIFIER_RE = re.compile(
+    r"(?:^|\s)(?:x(\d+)|wait\s+([0-9]+(?:\.[0-9]+)?)"
+    r"|timeout\s+([0-9]+(?:\.[0-9]+)?)|stable)\s*$",
+    re.I,
+)
 NUMBER_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)?$")
 
 MAX_ACTIONS = 20          # 单页动作条数上限，防止把整份配置写成脚本
 MAX_REPEAT = 20           # 单条动作最多重复 20 次
 MAX_WAIT = 30.0           # 单次等待上限（秒）
+MAX_TIMEOUT = 60.0        # waitfor 最长等待（秒）
 DEFAULT_WAIT = 0.5        # 动作后的默认等待，给异步请求一点时间
+DEFAULT_TIMEOUT = 10.0    # waitfor 没写 timeout 时的默认等待
 ACTION_BUDGET = 90.0      # 一整组动作的时间预算（秒），超了就只警告
 
 # 按键名 → CDP windowsVirtualKeyCode；只放开常用键，避免乱按
@@ -106,20 +112,26 @@ class PageAction:
     value: str = ""
     repeat: int = 1
     wait: float = DEFAULT_WAIT
+    timeout: float = 0.0
+    stable: bool = False
 
     def to_text(self) -> str:
         """转回一行 DSL，供界面回填和 YAML 保存。"""
         head = self.action
-        if self.action in ("click", "hover"):
+        if self.action in ("click", "hover", "waitfor"):
             head = f"{self.action} {_quote(self.selector)}"
         elif self.action == "type":
             head = f"{self.action} {_quote(self.selector)} {self.value}"
         elif self.action in ("press", "scroll", "wait"):
             head = f"{self.action} {self.value}".rstrip()
+        if self.action == "scroll" and self.stable:
+            head += " stable"
         if self.repeat > 1:
             head += f" x{self.repeat}"
         if self.action != "wait":
             head += f" wait {_number(self.wait)}"
+        if self.action == "waitfor" and self.timeout:
+            head += f" timeout {_number(self.timeout)}"
         return head
 
     def to_dict(self) -> dict:
@@ -132,6 +144,10 @@ class PageAction:
             data["repeat"] = self.repeat
         if self.wait != DEFAULT_WAIT:
             data["wait"] = self.wait
+        if self.timeout:
+            data["timeout"] = self.timeout
+        if self.stable:
+            data["stable"] = True
         return data
 
 
@@ -181,10 +197,12 @@ def _split_head(rest: str, where: str) -> Tuple[str, str]:
     return head, parts[1].strip() if len(parts) > 1 else ""
 
 
-def _strip_modifiers(rest: str) -> Tuple[str, int, float]:
-    """从行尾反复剥掉 ``x3`` / ``wait 1.5``，返回 (剩余内容, 次数, 等待秒数)。"""
+def _strip_modifiers(rest: str) -> Tuple[str, int, float, float, bool]:
+    """剥掉行尾修饰符，返回 (剩余内容, 次数, 等待秒数, 超时秒数, stable)。"""
     repeat = 1
     wait = DEFAULT_WAIT
+    timeout = 0.0
+    stable = False
     text = rest.strip()
     while True:
         match = MODIFIER_RE.search(text)
@@ -192,10 +210,14 @@ def _strip_modifiers(rest: str) -> Tuple[str, int, float]:
             break
         if match.group(1) is not None:
             repeat = int(match.group(1))
-        else:
+        elif match.group(2) is not None:
             wait = float(match.group(2))
+        elif match.group(3) is not None:
+            timeout = float(match.group(3))
+        else:
+            stable = True
         text = text[: match.start()].strip()
-    return text, repeat, wait
+    return text, repeat, wait, timeout, stable
 
 
 def parse_action_line(line: str, where: str = "动作") -> PageAction:
@@ -214,7 +236,7 @@ def parse_action_line(line: str, where: str = "动作") -> PageAction:
         )
 
     if action == "wait":
-        rest, repeat, _ignored = _strip_modifiers(rest)
+        rest, repeat, _wait, _timeout, _stable = _strip_modifiers(rest)
         if not rest:
             raise ActionError(f"{where}：wait 后面要写秒数，如 wait 1.5")
         if not NUMBER_RE.match(rest):
@@ -224,8 +246,29 @@ def parse_action_line(line: str, where: str = "动作") -> PageAction:
             action="wait", value=_number(seconds), repeat=repeat, wait=0.0, where=where
         )
 
+    if action == "waitfor":
+        rest, repeat, wait, timeout, _stable = _strip_modifiers(rest)
+        if repeat != 1:
+            raise ActionError(f"{where}：waitfor 不支持 x 重复，它本身就是轮询等待")
+        selector, tail = _split_head(rest, where)
+        if not selector:
+            raise ActionError(f"{where}：waitfor 后面要写选择器")
+        if tail:
+            raise ActionError(
+                f"{where}：waitfor 的选择器里带空格，请用双引号括起来（{rest!r}）"
+            )
+        return _build(
+            action="waitfor",
+            selector=selector,
+            wait=wait,
+            timeout=timeout or DEFAULT_TIMEOUT,
+            where=where,
+        )
+
     if action == "scroll":
-        rest, repeat, wait = _strip_modifiers(rest)
+        rest, repeat, wait, timeout, stable = _strip_modifiers(rest)
+        if timeout:
+            raise ActionError(f"{where}：scroll 不支持 timeout")
         target = rest.lower() or "bottom"
         if target in ("bottom", "top"):
             value = target
@@ -235,15 +278,22 @@ def parse_action_line(line: str, where: str = "动作") -> PageAction:
             raise ActionError(
                 f"{where}：scroll 只支持 bottom / top / 像素值，当前是 {rest!r}"
             )
-        return _build(action="scroll", value=value, repeat=repeat, wait=wait, where=where)
+        return _build(
+            action="scroll",
+            value=value,
+            repeat=repeat,
+            wait=wait,
+            stable=stable,
+            where=where,
+        )
 
     if action == "press":
-        rest, repeat, wait = _strip_modifiers(rest)
+        rest, repeat, wait, _timeout, _stable = _strip_modifiers(rest)
         key = _normalize_key(rest, where)
         return _build(action="press", value=key, repeat=repeat, wait=wait, where=where)
 
     if action in ("click", "hover"):
-        rest, repeat, wait = _strip_modifiers(rest)
+        rest, repeat, wait, _timeout, _stable = _strip_modifiers(rest)
         selector, tail = _split_head(rest, where)
         if not selector:
             raise ActionError(f"{where}：{action} 后面要写选择器")
@@ -256,7 +306,7 @@ def parse_action_line(line: str, where: str = "动作") -> PageAction:
         )
 
     # type：选择器后面直到行尾的都是要填的文字
-    rest, repeat, wait = _strip_modifiers(rest)
+    rest, repeat, wait, _timeout, _stable = _strip_modifiers(rest)
     selector, value = _split_head(rest, where)
     if not selector:
         raise ActionError(f"{where}：type 后面要写选择器")
@@ -294,22 +344,30 @@ def _build(
     value: str = "",
     repeat: int = 1,
     wait: float = DEFAULT_WAIT,
+    timeout: float = 0.0,
+    stable: bool = False,
     where: str = "动作",
 ) -> PageAction:
     if not 1 <= int(repeat) <= MAX_REPEAT:
         raise ActionError(f"{where}：重复次数要在 1~{MAX_REPEAT}，当前是 {repeat}")
     if wait < 0 or wait > MAX_WAIT:
         raise ActionError(f"{where}：等待秒数要在 0~{MAX_WAIT}，当前是 {wait}")
+    if timeout < 0 or timeout > MAX_TIMEOUT:
+        raise ActionError(f"{where}：超时要在 0~{MAX_TIMEOUT} 秒，当前是 {timeout}")
     if action == "wait":
         seconds = float(value)
         if seconds <= 0 or seconds > 60:
             raise ActionError(f"{where}：wait 秒数要在 0~60，当前是 {value}")
+    if action == "waitfor" and not selector:
+        raise ActionError(f"{where}：waitfor 需要 selector")
     return PageAction(
         action=action,
         selector=str(selector),
         value=str(value),
         repeat=int(repeat),
         wait=float(wait),
+        timeout=float(timeout),
+        stable=bool(stable),
     )
 
 
@@ -345,7 +403,9 @@ def parse_actions(raw: Any, where: str = "actions") -> List[PageAction]:
 
 
 def _action_from_dict(raw: dict, where: str) -> PageAction:
-    unknown = set(raw) - {"action", "selector", "value", "repeat", "wait"}
+    unknown = set(raw) - {
+        "action", "selector", "value", "repeat", "wait", "timeout", "stable",
+    }
     if unknown:
         raise ActionError(f"{where}：不支持的键 {sorted(unknown)}")
     action = str(raw.get("action") or "").strip().lower()
@@ -357,12 +417,16 @@ def _action_from_dict(raw: dict, where: str) -> PageAction:
     value = str(raw.get("value") or "").strip()
     repeat = raw.get("repeat", 1)
     wait = raw.get("wait", DEFAULT_WAIT if action != "wait" else 0.0)
+    timeout = raw.get("timeout", 0.0)
+    stable = bool(raw.get("stable", False))
     if isinstance(repeat, bool) or not isinstance(repeat, int):
         raise ActionError(f"{where}：repeat 需要整数")
     if isinstance(wait, bool) or not isinstance(wait, (int, float)):
         raise ActionError(f"{where}：wait 需要数字")
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
+        raise ActionError(f"{where}：timeout 需要数字")
 
-    if action in ("click", "hover", "type") and not selector:
+    if action in ("click", "hover", "type", "waitfor") and not selector:
         raise ActionError(f"{where}：{action} 需要 selector")
     if action == "type" and not value:
         raise ActionError(f"{where}：type 需要 value")
@@ -376,12 +440,16 @@ def _action_from_dict(raw: dict, where: str) -> PageAction:
         if not NUMBER_RE.match(value):
             raise ActionError(f"{where}：wait 的 value 需要秒数")
         wait = 0.0
+    if action == "waitfor":
+        timeout = float(timeout or DEFAULT_TIMEOUT)
     return _build(
         action=action,
         selector=selector,
         value=value,
         repeat=repeat,
         wait=float(wait),
+        timeout=float(timeout),
+        stable=stable,
         where=where,
     )
 
@@ -445,8 +513,54 @@ def scroll_js(value: str) -> str:
     return f"(() => {{ window.scrollBy(0, {float(target):g}); return true; }})()"
 
 
+def exists_js(selector: str) -> str:
+    return (
+        "(() => { try { return !!document.querySelector("
+        + _js(selector)
+        + "); } catch (e) { return false; } })()"
+    )
+
+
+def _wait_for_selector(browser, action: PageAction) -> Tuple[bool, str]:
+    """轮询直到元素出现或超时；wait 作为轮询间隔（默认 0.3 秒）。"""
+    deadline = time.monotonic() + max(0.5, float(action.timeout or DEFAULT_TIMEOUT))
+    interval = action.wait if action.wait > 0 else 0.3
+    while True:
+        if browser.evaluate(exists_js(action.selector)):
+            return True, ""
+        if time.monotonic() >= deadline:
+            return False, f"等待元素超时：{action.selector}"
+        time.sleep(min(interval, 0.5))
+
+
+def _scroll_until_stable(browser, action: PageAction) -> Tuple[bool, str]:
+    """反复滚到底，直到页面高度不再增加（懒加载无限流用）。"""
+    rounds = max(1, action.repeat)
+    for _index in range(rounds):
+        try:
+            before = browser.evaluate(
+                "document.documentElement ? document.documentElement.scrollHeight : 0"
+            )
+        except Exception:  # noqa: BLE001 - 高度读不到就按普通滚动处理
+            before = None
+        browser.evaluate(scroll_js(action.value))
+        if action.wait > 0:
+            time.sleep(action.wait)
+        if before is None:
+            continue
+        after = browser.evaluate(
+            "document.documentElement ? document.documentElement.scrollHeight : 0"
+        )
+        try:
+            if int(after or 0) <= int(before or 0):
+                return True, ""
+        except (TypeError, ValueError):
+            return True, ""
+    return True, ""
+
+
 def _execute(browser, action: PageAction) -> Tuple[bool, str]:
-    """执行一条动作；返回 (是否找到目标, 提示)。"""
+    """执行一条动作；返回 (是否找到目标 / 完成, 提示)。"""
     kind = action.action
     if kind == "wait":
         time.sleep(float(action.value))
@@ -454,6 +568,10 @@ def _execute(browser, action: PageAction) -> Tuple[bool, str]:
     if kind == "press":
         browser.press_key(action.value)
         return True, ""
+    if kind == "waitfor":
+        return _wait_for_selector(browser, action)
+    if kind == "scroll" and action.stable:
+        return _scroll_until_stable(browser, action)
     if kind == "click":
         found = bool(browser.evaluate(click_js(action.selector)))
     elif kind == "hover":
@@ -494,7 +612,12 @@ def run_actions(
             warnings.append(message)
             log.warning(message)
             break
-        for _index in range(max(1, action.repeat)):
+        # wait / waitfor / 稳定滚动自己控制次数，不再套外层重复
+        internal = action.action in ("wait", "waitfor") or (
+            action.action == "scroll" and action.stable
+        )
+        rounds = 1 if internal else max(1, action.repeat)
+        for _index in range(rounds):
             if time.monotonic() >= deadline:
                 break
             try:

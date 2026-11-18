@@ -89,6 +89,9 @@ class Settings:
     default_webhook: str = ""
     # 最近运行记录（最多 12 条）
     history: List[Dict[str, Any]] = field(default_factory=list)
+    # 本地 HTTP API：随程序启动、只监听 127.0.0.1
+    api_enabled: bool = False
+    api_port: int = 8799
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -128,6 +131,8 @@ class Settings:
             "scheduled_tasks": [dict(item) for item in self.scheduled_tasks],
             "default_webhook": self.default_webhook,
             "history": list(self.history),
+            "api_enabled": self.api_enabled,
+            "api_port": self.api_port,
         }
 
     @classmethod
@@ -180,6 +185,8 @@ class Settings:
             scheduled_tasks=_clean_scheduled_tasks(raw.get("scheduled_tasks")),
             default_webhook=_clean_text(raw.get("default_webhook"), 1000),
             history=_clean_history(raw.get("history")),
+            api_enabled=bool(raw.get("api_enabled", False)),
+            api_port=_clamp_int(raw.get("api_port"), default=8799, low=1024, high=65535),
         )
 
 

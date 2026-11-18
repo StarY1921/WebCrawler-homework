@@ -129,6 +129,9 @@ class SchedulerDialog(tk.Toplevel):
         link_button(head, "删除选中", self._delete_selected).pack(
             side="right", padx=(0, 14)
         )
+        link_button(head, "任务健康", self._open_health).pack(
+            side="right", padx=(0, 14)
+        )
 
         tk.Label(
             shell,
@@ -394,6 +397,12 @@ class SchedulerDialog(tk.Toplevel):
     # ------------------------------------------------------------------
     # 列表
     # ------------------------------------------------------------------
+
+    def _open_health(self) -> None:
+        """打开任务健康面板：上次运行、条数、失败与超期。"""
+        from .health_dialog import TaskHealthDialog
+
+        TaskHealthDialog(self, self._working_dir, self._tasks)
 
     def _refresh_list(self, select: Optional[int] = None) -> None:
         self._listbox.delete(0, "end")

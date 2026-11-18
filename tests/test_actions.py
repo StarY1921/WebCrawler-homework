@@ -53,6 +53,23 @@ class ParseActionTest(unittest.TestCase):
     def test_scroll_pixels(self):
         self.assertEqual(parse_action_line("scroll 600").value, "600")
 
+    def test_waitfor_and_stable_scroll(self):
+        waitfor = parse_action_line('waitfor ".item" timeout 5 wait 0.2')
+        self.assertEqual(waitfor.action, "waitfor")
+        self.assertEqual(waitfor.selector, ".item")
+        self.assertEqual(waitfor.timeout, 5.0)
+
+        stable = parse_action_line("scroll bottom stable x4 wait 0.3")
+        self.assertEqual(stable.value, "bottom")
+        self.assertTrue(stable.stable)
+        self.assertEqual(stable.repeat, 4)
+        self.assertEqual(
+            parse_action_line(stable.to_text()).to_text(), stable.to_text()
+        )
+
+        with self.assertRaises(ActionError):
+            parse_action_line("waitfor .x x3")
+
     def test_round_trip_text(self):
         lines = [
             "click .more x3 wait 1.2",
@@ -156,6 +173,51 @@ class RunActionsTest(unittest.TestCase):
 
     def test_empty_actions_do_nothing(self):
         self.assertEqual(run_actions(FakeBrowser(), []), [])
+
+
+class WaitForAndStableTest(unittest.TestCase):
+    def test_waitfor_polls_until_found(self):
+        class Browser:
+            def __init__(self):
+                self.polls = 0
+                self.calls = []
+
+            def evaluate(self, js):
+                self.calls.append(js)
+                self.polls += 1
+                return self.polls >= 3
+
+            def press_key(self, key):
+                pass
+
+        browser = Browser()
+        actions = parse_actions(["waitfor .item timeout 2 wait 0.01"])
+        warnings = run_actions(browser, actions, budget=5)
+        self.assertEqual(warnings, [])
+        self.assertGreaterEqual(sum("querySelector" in js for js in browser.calls), 3)
+
+    def test_scroll_stable_stops_when_height_fixed(self):
+        class Browser:
+            def __init__(self):
+                self.heights = [100, 150, 150, 150]
+                self.scrolls = 0
+
+            def evaluate(self, js):
+                if "scrollTo" in js:
+                    self.scrolls += 1
+                    return True
+                if "scrollHeight" in js:
+                    return self.heights.pop(0) if self.heights else 200
+                return True
+
+            def press_key(self, key):
+                pass
+
+        browser = Browser()
+        actions = parse_actions(["scroll bottom stable x5 wait 0"])
+        warnings = run_actions(browser, actions, budget=5)
+        self.assertEqual(warnings, [])
+        self.assertEqual(browser.scrolls, 2)
 
 
 class ActionsConfigTest(unittest.TestCase):

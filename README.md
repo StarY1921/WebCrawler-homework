@@ -1,8 +1,8 @@
 # 配置化网页爬虫
 
-[![Version](https://img.shields.io/badge/version-1.31.0-D9F24B)](https://github.com/StarY1921/WebCrawler-homework)
+[![Version](https://img.shields.io/badge/version-1.32.0-D9F24B)](https://github.com/StarY1921/WebCrawler-homework)
 [![Python](https://img.shields.io/badge/python-3.9%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![Tests](https://img.shields.io/badge/tests-518%20passed-brightgreen)](tests)
+[![Tests](https://img.shields.io/badge/tests-557%20passed-brightgreen)](tests)
 [![Platform](https://img.shields.io/badge/platform-Windows-0078D4?logo=windows)](https://www.microsoft.com/windows)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -27,6 +27,10 @@
 - 选择器自愈：字段可配置 `alternates` 备用选择器，主选择器失效时自动回退，不用等站点改版后手工修
 - 页面动作：`render: true` 的站点可以加 `actions` / `detail_actions`，渲染后先点「加载更多」、滚到底、往搜索框里填字、按 Enter，再取 HTML。写法是一行一条：`click "#more" x3 wait 1.2` / `scroll bottom` / `type "#kw" 猫` / `press Enter` / `wait 1`；找不到元素只记警告、不中断整页，界面站点编辑器的「页面动作」和「详情页动作」两个输入框与 YAML 等价
 - 登录接管：自动登录遇到验证码 / 短信 / 扫码时，账号窗口点「人工接管」（或 `accounts login <站点> <账号> --takeover`）打开可见浏览器，由本人完成后把这份账号的 Cookie 加密存下来；不识别、不绕过验证码
+- 运行历史与任务健康：每轮写一条 `data/run-history.jsonl`；`tasks` 命令或界面「定时任务 → 任务健康」看上次运行、条数、失败与超期，可核对 Windows 计划任务是否还在
+- 本地 API：`crawler api` 启动只监听 127.0.0.1 的 HTTP 服务（Bearer 令牌），可查站点 / 任务 / 历史、提交抓取任务并回读任务状态；界面设置里可一键启停与复制令牌
+- 变更历史：除最近一轮的 `.changes.json`，每轮追加一条 `.changes.history.jsonl`（最近 100 轮），界面「变更」窗口左侧时间线可逐轮回看
+- 配置导入导出：`config export/import` 把 `defaults + sites` 导出成单个 YAML，导入前完整校验，坏配置不落盘；界面「设置 → 站点配置迁移」同款入口
 - 字段质量报告：每轮写 `<输出前缀>.quality.json`（各字段填充率），命令行摘要同时给出最低的三个字段
 - 静态配置体检：`check-config` 不联网检查全部站点（登录态文件、POST+robots、输出撞车、cursor 缺 `end_path` 等），适合放进 CI
 - 站点的 `aliases` 写常用叫法（如 `[b站, bilibili, 哔哩哔哩]`），简单模式的「智能搜索」据此识别一句话里的站点；关键词周围的口语会被自动剥掉
@@ -48,7 +52,7 @@
 - 账号密码自动登录：配置 `login` 选择器后，无验证码的普通表单会自动填表并保存登录态；验证码 / 2FA 一律停下交给人，不破解；需要时可用「人工接管」在可见浏览器里完成后保存
 - 账号文件与登录态都用 Windows DPAPI 加密，密码不回显、不进日志；支持 Cookie 头、storage_state、CSV / JSON 批量导入
 - 界面：保留石墨酸柠 / 冷钢灰配色，卡片改为圆角面板、按钮改为胶囊形，中文用微软雅黑、数字用 Segoe UI，整体更接近网页仪表盘
-- 附带 518 个离线测试，不联网也能验证整条链路
+- 附带 557 个离线测试，不联网也能验证整条链路
 
 ## 目录结构
 
@@ -284,6 +288,9 @@ python -m crawler --version
 | `cookies` | 查看登录态里的全部 Cookie：默认打码；`--show-values` 显示明文，`--json` 输出结构化结果 |
 | `accounts` | 账号库：`list` / `import` / `use` / `remove` / `login`；支持 Cookie、storage_state、账号密码与 CSV/JSON 批量导入 |
 | `accounts login --takeover` | 自动登录遇到验证码 / 2FA 时打开可见浏览器，由你完成后把登录态存进该账号 |
+| `tasks` | 定时任务健康：上次运行、条数、失败与超期；`--check-system` 核对系统任务、`--json` 输出 |
+| `api` | 启动本地 HTTP API（默认 `127.0.0.1:8799`）；`--port` / `--print-token`，见「本地 API」 |
+| `config` | 站点配置迁移：`config export <文件>` / `config import <文件> [--keep-existing\|--replace]` |
 | `--account NAME` | 指定账号，可重复；第一个是主账号，其余按顺序保底 |
 | `--no-auto-login` | 登录态失效时不使用保存的账号密码自动登录 |
 | `--no-accounts` | 忽略账号库，只用 `--storage-state` / 默认登录态 |
@@ -548,6 +555,75 @@ Webhook 支持飞书机器人、企业微信机器人和自定义 JSON 端点。
 **字段质量报告**：每轮结束写 `<输出前缀>.quality.json`，内容是每个字段的
 `filled / empty / rate`；命令行摘要会打印填充率最低的三个字段，方便发现
 "抓到了但某个字段全是空"。报告只统计成功写入的条目，不统计重复行。
+
+## 任务健康与运行历史
+
+每轮 `run` / `retry` / `refresh` 结束都会往 `data/run-history.jsonl` 追加一条
+记录（时间、站点、条数、失败数、耗时、来源），计划任务还会带上任务名。
+它不依赖日志文件，可以在任务跑完、窗口关掉之后照样查：
+
+```powershell
+WebCrawler.exe --cli tasks                  # 任务健康表：上次运行 / 条数 / 状态
+WebCrawler.exe --cli tasks --check-system   # 顺带核对 Windows 计划任务是否还在
+WebCrawler.exe --cli tasks --json
+```
+
+状态含义：正常 / 有错误（跑完但有条目失败）/ 上次失败 / 未运行 /
+超期未运行（超过计划间隔 2.5 倍）/ 计划任务不存在（配置还在、系统任务被删了）。
+界面里从「定时任务 → 任务健康」打开同一张表，会额外核对系统任务是否存在。
+
+变更历史也不再只有最近一轮：每轮比较写一行
+`<输出前缀>.changes.history.jsonl`（保留最近 100 轮），界面「最近运行 → 变更」
+左侧时间线可以逐轮回看新增与字段差异。
+
+## 本地 API
+
+想让别的脚本触发抓取、或在看板上读任务状态时，可以启动本地 HTTP API。
+它只用标准库实现，默认只监听 `127.0.0.1`，所有请求都要带 Bearer 令牌：
+
+```powershell
+WebCrawler.exe --cli api                    # 前台启动，Ctrl+C 停止
+WebCrawler.exe --cli api --port 8899        # 换端口
+WebCrawler.exe --cli api --print-token      # 只看地址和令牌
+```
+
+令牌首次启动随机生成，保存在 `data/api-token.txt`（仅当前用户可读）。
+界面「设置 → 本地 API」也能启动 / 停止、复制令牌，勾选「随程序启动」后
+每次打开程序自动拉起。程序关闭后 API 一起停止。
+
+| 端点 | 作用 |
+|---|---|
+| `GET /health` | 版本、运行时长、正在跑的任务数 |
+| `GET /sites` | 站点列表（key / 名称 / 起始地址 / 页数） |
+| `GET /tasks` | 定时任务健康；`?check=1` 顺带核对系统任务 |
+| `GET /history` | 最近运行记录；`?limit=20` |
+| `POST /run` | `{site, keyword?, max_pages?, limit?, format?}`，返回任务号 |
+| `GET /jobs` | 最近任务列表；`GET /jobs/<id>` 看状态、条数、日志末尾 |
+
+```bash
+curl -H "Authorization: Bearer <令牌>" http://127.0.0.1:8799/health
+curl -H "Authorization: Bearer <令牌>" -H "Content-Type: application/json" \
+     -d '{"site":"quotes","limit":3}' http://127.0.0.1:8799/run
+```
+
+抓取在子进程里跑，参数与命令行一致，API 进程不会因为一次抓取崩掉；
+任务记录写到 `data/api-jobs.json`，重启后还能看到最近 50 个。
+默认不要改成 `0.0.0.0`：那会把抓取能力暴露给同网络的设备，令牌也可能被嗅探。
+
+## 配置导入导出
+
+`defaults` 与 `sites` 可以导出成单个 YAML，换机器 / 备份 / 分享都靠它：
+
+```powershell
+WebCrawler.exe --cli config export backup.yaml
+WebCrawler.exe --cli config import backup.yaml                 # 按 key 合并，同名覆盖
+WebCrawler.exe --cli config import backup.yaml --keep-existing # 只加新站点
+WebCrawler.exe --cli config import backup.yaml --replace       # 整体替换 sites
+```
+
+导入会先在临时目录完整解析一遍，配置不合法就报错并且不写回；
+账号、登录态、抓取结果不在导出范围内（它们含本机加密数据或用户数据）。
+界面「设置 → 站点配置迁移」有同样的导出 / 导入按钮，导入后会立刻刷新站点列表。
 
 ## 配置体检
 
@@ -912,12 +988,16 @@ JSON 源可以直接在站点表单里编辑：数据源切到「JSON 接口」�
 | `press <按键>` | 在当前焦点按键：`Enter` / `Tab` / `Escape` / `ArrowDown` / `Space` 等 |
 | `scroll [bottom\|top\|<像素>]` | 滚到页面底部 / 顶部，或滚动指定像素 |
 | `wait <秒>` | 单纯等待 |
+| `waitfor <选择器>` | 等元素出现再继续（`timeout 15` 改超时，默认 10 秒） |
 
 规则：
 
 - 选择器里有空格（如 `div.card > a`）要加双引号：`click "div.card > a"`
 - 找不到元素只记一条警告并跳过这条动作的剩余重复，不会让整页抓取失败
   （「加载更多」点到最后按钮消失是正常的）
+- 无限流可以写 `scroll bottom stable x20 wait 0.6`：反复滚到底，页面高度
+  不再增加时提前停止，不用猜该滚几次
+- `waitfor` 用于「点了之后要等某个区块出现」：`waitfor ".list" timeout 15`
 - 单页最多 20 条动作、单条最多重复 20 次、整组动作最多 90 秒；超时后
   剩余动作跳过、继续抓取
 - 界面站点编辑器的「页面动作 / 详情页动作」就是这两个键，填了会自动打开 JS 渲染
@@ -1114,12 +1194,16 @@ python -m unittest discover -s tests -t . -v
 - `test_account_fallback.py`：401 / 登录跳转时切换备用账号，没有备用时报错
 - `test_actions.py`：页面动作 DSL 解析 / 回环 / 执行与预算、配置校验、编辑器往返
 - `test_login_takeover.py`：人工接管的成功 / 取消 / 无登录页分支、CLI `--takeover` 流程
+- `test_history_health.py`：运行历史读写 / 过滤 / 裁剪，任务健康的状态判断与表格
+- `test_api.py`：Bearer 鉴权、/health /sites /tasks /jobs、任务提交与参数校验、统计解析
+- `test_config_io.py`：配置导出 / 合并 / 覆盖 / 跳过、坏配置不落盘
+- `test_cli_admin.py`：`tasks` / `config` / `api` 命令与运行历史写入
 - `test_mysql.py`：MySQL upsert（`ON DUPLICATE KEY UPDATE`）与无唯一键回退
 
 ### 系统体检
 
 ```powershell
-python tools\health_check.py            # 打包版、干净目录、12 个预设、登录、账号保底、多容器、POST、页面动作、check-config、Excel
+python tools\health_check.py            # 打包版、干净目录、12 个预设、登录、账号、动作、任务健康、配置导出、API 令牌、质量与变更历史、Excel
 python tools\health_check.py --scheduler # 额外创建/执行/删除一个真实 Windows 计划任务
 ```
 

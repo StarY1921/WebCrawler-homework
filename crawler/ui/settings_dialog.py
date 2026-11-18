@@ -10,10 +10,18 @@ import queue
 import threading
 import tkinter as tk
 from dataclasses import replace
-from tkinter import ttk
+from pathlib import Path
+from tkinter import filedialog, messagebox, ttk
 from typing import Callable, Optional
 
 from .. import __version__
+from ..api import (
+    embedded_api,
+    load_or_create_token,
+    start_embedded_api,
+    stop_embedded_api,
+)
+from ..config_io import export_config, import_config
 from ..update import describe_manifest, fetch_manifest
 from .motion import animate_window
 from .settings import Settings
@@ -82,8 +90,20 @@ class SettingsDialog(tk.Toplevel):
         master: tk.Misc,
         settings: Optional[Settings],
         on_save: Callable[[Settings], None],
+        *,
+        base_dir: Optional[Path] = None,
+        config_path: Optional[Path] = None,
+        on_config_changed: Optional[Callable[[], None]] = None,
     ) -> None:
         super().__init__(master)
+        self._base_dir = Path(base_dir) if base_dir is not None else Path.cwd()
+        self._config_path = (
+            Path(config_path)
+            if config_path is not None
+            else self._base_dir / "config" / "sites.yaml"
+        )
+        self._on_config_changed = on_config_changed
+        self._api_server = None
         self.title("设置")
         self.configure(bg=BG)
         # 高度按屏幕算并居中，内容区可滚动，保存键永远在可视范围内
@@ -330,6 +350,89 @@ class SettingsDialog(tk.Toplevel):
         ).pack(side="left", fill="x", expand=True)
         link_button(update_row, "检查更新", self._check_update).pack(side="right")
 
+        hairline(inner).pack(fill="x", pady=(10, 12))
+        tk.Label(inner, text="本地 API", font=FONT_CODE, fg=FAINT, bg=CARD).pack(
+            anchor="w"
+        )
+        tk.Label(
+            inner,
+            text="给脚本 / 其他程序调用：只监听 127.0.0.1，请求必须带 Bearer 令牌。"
+            "抓取以子进程运行，不会卡住界面。关闭程序后自动停止。",
+            font=FONT_SMALL,
+            fg=MUTED,
+            bg=CARD,
+            anchor="w",
+            justify="left",
+            wraplength=430,
+        ).pack(fill="x", pady=(2, 8))
+
+        api_row = tk.Frame(inner, bg=CARD)
+        api_row.pack(fill="x", pady=(0, 6))
+        self._api_enabled_var = tk.BooleanVar(value=bool(self._base.api_enabled))
+        ttk.Checkbutton(
+            api_row, text="随程序启动", variable=self._api_enabled_var
+        ).pack(side="left")
+        tk.Label(
+            api_row, text="端口", font=FONT_SMALL, fg=MUTED, bg=CARD
+        ).pack(side="left", padx=(14, 4))
+        self._api_port_var = tk.StringVar(value=str(self._base.api_port))
+        ttk.Entry(
+            api_row, textvariable=self._api_port_var, font=FONT_SMALL, width=8
+        ).pack(side="left")
+
+        api_status_row = tk.Frame(inner, bg=CARD)
+        api_status_row.pack(fill="x", pady=(4, 6))
+        self._api_status_var = tk.StringVar(value="")
+        tk.Label(
+            api_status_row,
+            textvariable=self._api_status_var,
+            font=FONT_SMALL,
+            fg=MUTED,
+            bg=CARD,
+            anchor="w",
+            justify="left",
+            wraplength=300,
+        ).pack(side="left", fill="x", expand=True)
+        link_button(api_status_row, "启动", self._start_api).pack(side="right")
+        link_button(api_status_row, "停止", self._stop_api).pack(side="right", padx=(0, 10))
+        link_button(api_status_row, "复制令牌", self._copy_api_token).pack(
+            side="right", padx=(0, 10)
+        )
+
+        hairline(inner).pack(fill="x", pady=(10, 12))
+        tk.Label(inner, text="站点配置迁移", font=FONT_CODE, fg=FAINT, bg=CARD).pack(
+            anchor="w"
+        )
+        tk.Label(
+            inner,
+            text="导出一个 YAML 备份（defaults + sites，不含账号与抓取结果）；"
+            "导入时默认按 key 合并，同名覆盖。",
+            font=FONT_SMALL,
+            fg=MUTED,
+            bg=CARD,
+            anchor="w",
+            justify="left",
+            wraplength=430,
+        ).pack(fill="x", pady=(2, 6))
+        config_row = tk.Frame(inner, bg=CARD)
+        config_row.pack(fill="x", pady=(0, 6))
+        self._config_status_var = tk.StringVar(value="")
+        tk.Label(
+            config_row,
+            textvariable=self._config_status_var,
+            font=FONT_SMALL,
+            fg=MUTED,
+            bg=CARD,
+            anchor="w",
+            justify="left",
+            wraplength=240,
+        ).pack(side="left", fill="x", expand=True)
+        link_button(config_row, "导出配置", self._export_config).pack(side="right")
+        link_button(config_row, "导入配置", self._import_config).pack(
+            side="right", padx=(0, 10)
+        )
+        self._refresh_api_status()
+
         def _wheel(event: tk.Event) -> None:
             canvas.yview_scroll(-1 if event.delta > 0 else 1, "units")
 
@@ -433,6 +536,7 @@ class SettingsDialog(tk.Toplevel):
             if line.strip()
         ][:10]
         mysql = self._mysql_values()
+        api_port = self._api_port()
         settings = replace(
             self._base,
             theme=_value_of(_THEME_LABELS, self._theme_var.get()),
@@ -456,9 +560,108 @@ class SettingsDialog(tk.Toplevel):
             llm_api_key=self._llm_key_var.get().strip(),
             llm_base_url=self._llm_base_var.get().strip() or self._base.llm_base_url,
             llm_model=self._llm_model_var.get().strip() or self._base.llm_model,
+            api_enabled=self._api_enabled_var.get(),
+            api_port=api_port,
         )
         self._on_save(settings)
+        self._sync_api(settings)
         self.destroy()
+
+    def _api_port(self) -> int:
+        try:
+            return max(1024, min(65535, int(self._api_port_var.get().strip())))
+        except (TypeError, ValueError):
+            return self._base.api_port
+
+    # ----- 本地 API -----
+
+    def _refresh_api_status(self) -> None:
+        server = embedded_api()
+        if server is None:
+            self._api_status_var.set("未启动")
+            return
+        self._api_status_var.set(
+            f"运行中：{server.url}（令牌保存在 data/api-token.txt）"
+        )
+
+    def _start_api(self) -> None:
+        port = self._api_port()
+        server = start_embedded_api(self._base_dir, self._config_path, port=port)
+        if server is None:
+            self._api_status_var.set("启动失败：端口被占用或没有权限，换个端口再试。")
+            return
+        self._api_enabled_var.set(True)
+        self._api_port_var.set(str(server.port))
+        self._refresh_api_status()
+
+    def _stop_api(self) -> None:
+        stop_embedded_api()
+        self._api_enabled_var.set(False)
+        self._refresh_api_status()
+
+    def _copy_api_token(self) -> None:
+        token = load_or_create_token(self._base_dir)
+        try:
+            self.clipboard_clear()
+            self.clipboard_append(token)
+        except tk.TclError:
+            self._api_status_var.set(f"令牌：{token}")
+            return
+        self._api_status_var.set("令牌已复制到剪贴板。")
+
+    def _sync_api(self, settings: Settings) -> None:
+        """保存时应用「随程序启动」：勾上就启动，取消就停止。"""
+        server = embedded_api()
+        if settings.api_enabled and server is None:
+            self._start_api()
+        elif not settings.api_enabled and server is not None:
+            stop_embedded_api()
+
+    # ----- 站点配置迁移 -----
+
+    def _export_config(self) -> None:
+        target = filedialog.asksaveasfilename(
+            parent=self,
+            title="导出站点配置",
+            defaultextension=".yaml",
+            filetypes=[("YAML 配置", "*.yaml"), ("所有文件", "*.*")],
+            initialfile="sites-export.yaml",
+        )
+        if not target:
+            return
+        try:
+            summary = export_config(self._config_path, Path(target))
+        except Exception as exc:  # noqa: BLE001 - 面板里展示可读错误
+            messagebox.showerror("导出失败", str(exc), parent=self)
+            return
+        self._config_status_var.set(f"已导出 {summary['sites']} 个站点。")
+
+    def _import_config(self) -> None:
+        source = filedialog.askopenfilename(
+            parent=self,
+            title="导入站点配置",
+            filetypes=[("YAML 配置", "*.yaml *.yml"), ("所有文件", "*.*")],
+        )
+        if not source:
+            return
+        if not messagebox.askyesno(
+            "导入配置",
+            "导入会先完整校验，校验通过才写回 sites.yaml。\n"
+            "同名站点默认覆盖；继续吗？",
+            parent=self,
+        ):
+            return
+        try:
+            summary = import_config(self._config_path, Path(source))
+        except Exception as exc:  # noqa: BLE001
+            messagebox.showerror("导入失败", str(exc), parent=self)
+            return
+        self._config_status_var.set(
+            f"新增 {summary['added']}，覆盖 {summary['updated']}，"
+            f"跳过 {summary['skipped']}。"
+        )
+        if self._on_config_changed is not None:
+            self._on_config_changed()
 
     def _mysql_values(self) -> dict:
         """校验端口；非法时回退到原值，避免把坏配置写进 settings.json。"""

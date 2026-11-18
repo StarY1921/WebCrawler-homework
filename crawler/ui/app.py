@@ -196,6 +196,9 @@ class CrawlerApp(
         self.config = config
         self.bundled_dir = Path(bundled_dir) if bundled_dir is not None else None
         self.settings = settings
+        # 本地 API：设置里勾了「随程序启动」就等界面就绪后在后台拉起
+        if settings is not None and settings.api_enabled:
+            self.root.after(800, self._start_embedded_api)
         # 界面模式：简单模式隐藏高级参数，只保留站点 + 关键词 + 开始
         self._simple_mode = settings.simple_mode if settings is not None else True
 
@@ -1440,6 +1443,9 @@ class CrawlerApp(
             parts.append(f"最早 {expires_in / 3600:.1f} 小时后过期")
         else:
             parts.append(f"最早 {expires_in / 86400:.1f} 天后过期")
+        if expires_in is not None and 0 < expires_in < 3 * 86400:
+            # 三天内到期：在明细里提前提醒，避免定时任务某天突然全失败
+            parts.insert(0, "⚠ 即将过期（3 天内）")
         self._login_detail_var.set(" · ".join(parts))
 
     def _show_changes(self) -> None:
