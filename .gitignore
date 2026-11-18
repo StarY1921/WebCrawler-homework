@@ -1,0 +1,24 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+data/
+*.log
+settings.json
+.screenshots/
+.tmp/
+
+# PyInstaller 产物（成品目录用显眼的 WebCrawler/）
+build/
+WebCrawler/
+*.spec
+runtime-tmp/
+
+# 第三方主题素材 / 设计参考图：仅本地自用，不提交到仓库
+design/
+assets/theme/*.png
+assets/theme/*.ico
+
+# 内部文档（需求 / 技术说明），不随仓库发布
+docs/*.docx

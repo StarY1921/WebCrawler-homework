@@ -1,0 +1,42 @@
+# 离线演示配置：不联网也能验证整条链路。
+#
+# 用法（两个终端）：
+#   1) python -m http.server 8000 --directory tests/fixtures
+#   2) python -m crawler run demo --config examples/sites.demo.yaml
+#
+# 因为访问的是本机静态文件服务，延时和 robots 检查都关掉，方便快速重复调试。
+
+defaults:
+  delay: 0
+  jitter: 0
+  timeout: 5
+  retries: 0
+  respect_robots: false
+  max_pages: 1
+
+sites:
+  demo:
+    name: 本地离线示例
+    start_urls:
+      - http://127.0.0.1:8000/quotes_page1.html
+    list:
+      container: "div.quote"
+      fields:
+        text: "span.text"
+        author: "small.author"
+        tags:
+          selector: "div.tags a.tag"
+          multiple: true
+        link:
+          selector: "a.detail"
+          attr: href
+    next:
+      selector: "li.next a"
+      attr: href
+    max_pages: 5
+    detail:
+      url_from: link
+      fields:
+        born: "span.author-born-date"
+    unique_by: [text]
+    output: data/demo

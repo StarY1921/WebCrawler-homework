@@ -1,0 +1,21 @@
+{
+  "code": 0,
+  "data": {
+    "list": [
+      {
+        "bvid": "BV1xx411c7mD",
+        "title": "示例视频一",
+        "owner": {"name": "UP-A"},
+        "stat": {"view": 12345},
+        "duration": 312
+      },
+      {
+        "bvid": "BV1yy411c7mE",
+        "title": "示例视频二",
+        "owner": {"name": "UP-B"},
+        "stat": {"view": 6789},
+        "duration": 95
+      }
+    ]
+  }
+}

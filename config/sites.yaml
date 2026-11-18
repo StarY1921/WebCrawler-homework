@@ -1,0 +1,379 @@
+# =============================================================================
+# 站点配置。sites 下的每个 key 就是一个站点：
+#     python -m crawler list
+#     python -m crawler check quotes
+#     python -m crawler run quotes
+#
+# 各字段含义见 README.md 的「配置详解」。这里放两个官方练习站，
+# 结构稳定、允许练习抓取，适合先跑通再换成自己的目标站点；
+# 末尾是几个公开接口预设（B 站、GitHub、Stack Overflow），
+# 都只取公开数据，不需要登录；需要登录的站点请自己配 Cookie。
+# =============================================================================
+
+defaults:
+  delay: 1.0              # 同域名两次请求的最小间隔（秒），正式抓取建议 >= 1
+  jitter: 0.3             # 在 delay 上再叠加 0~0.3 秒随机抖动
+  timeout: 20
+  retries: 2              # 连接失败 / 429 / 5xx 自动重试次数
+  respect_robots: true
+  max_pages: 1            # 默认只抓起始页，避免误跑全站
+  headers:
+    Accept-Language: "zh-CN,zh;q=0.9,en;q=0.8"
+
+sites:
+  # ---------------------------------------------------------------------------
+  # 示例 1：静态列表 + 翻页 + 详情页
+  #   列表字段在 div.quote 里取；link 存详情页地址，detail 再进去补字段
+  # ---------------------------------------------------------------------------
+  quotes:
+    name: 名言（练习站，含详情页）
+    aliases: [名言, 语录, quotes]
+    start_urls:
+      - https://quotes.toscrape.com/
+    list:
+      container: "div.quote"
+      fields:
+        text:
+          selector: "span.text"
+        author: "small.author"          # 字符串简写 = 只写 selector
+        tags:
+          selector: "div.tags a.tag"
+          multiple: true                # 多个标签收集成列表
+        link:
+          selector: "a"
+          attr: href                    # 取属性，自动转成绝对 URL
+    next:
+      selector: "li.next a"
+      attr: href
+    max_pages: 3
+    detail:
+      url_from: link                    # 用列表里的哪个字段作为详情页地址
+      fields:
+        born:
+          selector: "span.author-born-date"
+        born_location:
+          selector: "span.author-born-location"
+    unique_by: [text, author]           # 这两个字段都相同才算重复
+    output: data/quotes
+
+  # ---------------------------------------------------------------------------
+  # 示例 2：属性取值 + 正则清洗
+  #   评分在 class 里（如 "star-rating Three"），用 regex 只留单词部分
+  # ---------------------------------------------------------------------------
+  books:
+    name: 书店（练习站，属性 + 正则）
+    aliases: [书店, 图书, 书籍, books]
+    start_urls:
+      - https://books.toscrape.com/
+    list:
+      container: "article.product_pod"
+      fields:
+        title:
+          selector: "h3 a"
+          attr: title                   # 书名在 title 属性里，不在文本里
+        price: "p.price_color"
+        rating:
+          selector: "p.star-rating"
+          attr: class
+          regex: "(Zero|One|Two|Three|Four|Five)"
+        availability: "p.instock.availability"
+        link:
+          selector: "h3 a"
+          attr: href
+    next:
+      selector: "li.next a"
+      attr: href
+    max_pages: 2
+    unique_by: [title]
+    output: data/books
+
+  # ---------------------------------------------------------------------------
+  # 示例 3：JSON 接口源（B 站视频评论）
+  #   纯接口，不需要浏览器渲染；只取第 1 页，用于验证 JSON 源能力。
+  #   注意 1：api.bilibili.com 的 robots.txt 禁止全部路径，这里显式关闭校验，
+  #           仅作一次性演示，请勿改成多页或高频请求。
+  #   注意 2：匿名访问需要 buvid Cookie，否则接口返回 code -352（风控）。
+  #           现在由 crawler/bilibili.py 在首次请求前自动获取并注入，
+  #           不用再把某一次的 Cookie 写死在这里（写死会过期）。
+  # ---------------------------------------------------------------------------
+  bilibili_comments:
+    name: B站视频评论（关键词填 BV 号或 aid）
+    aliases: [b站评论, 评论, b站弹幕, bilibili_comments]
+    source: json
+    start_urls:
+      - "https://api.bilibili.com/x/v2/reply?type=1&oid={keyword}&pn={page}&ps=20&sort=2"
+    headers:
+      Referer: "https://www.bilibili.com/"
+    respect_robots: false
+    list:
+      container: "data.replies"        # 评论数组所在点路径
+      fields:
+        rpid: "rpid"                    # 主评论 ID；拿去填「楼中楼」预设的关键词
+        user: "member.uname"
+        comment:
+          path: "content.message"
+          replace: [["\n", " "]]        # 多行评论压成一行，便于 CSV 查看
+        likes: "like"
+        replies: "rcount"               # 这条主评论下有多少条楼中楼
+        time: "ctime"
+    unique_by: [rpid]
+    output: data/bilibili_comments
+    max_pages: 1
+
+  # 楼中楼：关键词填主评论的 rpid（上一条评论输出的 rpid 列），按 {page} 翻页。
+  # oid 是视频号（BV 或 aid），在界面「变量 oid」里改，或用 --var oid=...；
+  # 配置文件里的 variables 只是默认值。
+  bilibili_comment_replies:
+    name: B站楼中楼（关键词填主评论 rpid）
+    aliases: [b站楼中楼, 楼中楼, 二级评论, bilibili_replies]
+    source: json
+    variables:
+      oid: "117528072358675"      # 视频号：评论接口的 oid，换视频改这里或界面输入
+    start_urls:
+      - "https://api.bilibili.com/x/v2/reply/reply?type=1&oid={oid}&root={keyword}&pn={page}&ps=20"
+    headers:
+      Referer: "https://www.bilibili.com/"
+    respect_robots: false
+    list:
+      container: "data.replies"
+      fields:
+        rpid: "rpid"
+        root: "root"
+        user: "member.uname"
+        reply:
+          path: "content.message"
+          replace: [["\n", " "]]
+        likes: "like"
+        time: "ctime"
+    unique_by: [rpid]
+    output: data/bilibili_comment_replies
+    max_pages: 2
+
+  # 游标翻页示例：/x/v2/reply/main 用 next 游标，而不是 pn 页码。
+  # 匿名访问通常只返回 3 条且 is_end=true；要翻更多页需先 login 保存登录态。
+  # top_replies 是置顶评论，和 replies 是两个数组，这条预设只抓 replies。
+  bilibili_reply_main:
+    name: B站评论主接口（游标翻页，匿名通常 3 条）
+    aliases: [b站评论游标, 评论主接口, bilibili_reply_main]
+    source: json
+    variables:
+      oid: "BV1GJ411x7h7"          # 视频号，BV 或 aid 都可以
+    start_urls:
+      - "https://api.bilibili.com/x/v2/reply/main?type=1&oid={oid}&mode=3&ps=20&next={cursor}"
+    cursor:
+      path: "data.cursor.next"      # 下一页游标
+      start: "0"                    # 第一页从 0 开始
+      end_path: "data.cursor.is_end"  # true 表示没有下一页
+    headers:
+      Referer: "https://www.bilibili.com/"
+    respect_robots: false
+    list:
+      containers:
+        - "data.replies"
+        - "data.top_replies"        # 置顶评论：与主列表结构相同，合并去重
+      fields:
+        rpid: "rpid"
+        user: "member.uname"
+        comment:
+          path: "content.message"
+          replace: [["\n", " "]]
+        likes: "like"
+        replies: "rcount"
+        time: "ctime"
+    unique_by: [rpid]
+    output: data/bilibili_reply_main
+    max_pages: 5
+
+  # 关键词搜索示例：启动时把 {keyword} 换成输入的关键词，
+  # {page} 按 max_pages 自动翻页；换关键词不用改这份配置。
+  #
+  # 用 /x/web-interface/search/type（旧版公开接口）而不是 /wbi/search/type：
+  # 后者不带 WBI 签名时只返回 v_voucher 占位、0 条数据；本项目不生成签名，
+  # 所以直接走匿名可用的旧接口。字段里的 <em> 是搜索高亮标签，用 replace 去掉。
+  bilibili_search:
+    name: B站搜索（关键词 → BV号）
+    aliases: [b站, bilibili, 哔哩哔哩, 小破站, b站搜索]
+    source: json
+    start_urls:
+      - "https://api.bilibili.com/x/web-interface/search/type?search_type=video&keyword={keyword}&page={page}"
+    headers:
+      Referer: "https://www.bilibili.com/"
+    respect_robots: false
+    list:
+      container: "data.result"
+      fields:
+        bvid: "bvid"
+        title:
+          path: "title"
+          replace:
+            - ['<em class="keyword">', ""]
+            - ["</em>", ""]
+        author: "author"
+        play: "play"
+        danmaku: "danmaku"
+        pubdate: "pubdate"
+        url:
+          template: "https://www.bilibili.com/video/{bvid}"
+    unique_by: [bvid]
+    output: data/bilibili_search
+    max_pages: 1
+
+  # ---------------------------------------------------------------------------
+  # 热门站点预设：公开接口，不需要登录。
+  #   bilibili_ranking     B 站全站热门榜，不需要关键词
+  #   github_search        GitHub 仓库搜索，关键词 + 翻页
+  #   stackoverflow_search Stack Overflow 问题搜索，关键词 + 翻页
+  # 说明：
+  #   * api.bilibili.com 的 robots.txt 禁止全部路径，沿用现有 B 站预设的例外，
+  #     只做低频、单页演示；需要更多页时请自行确认授权。
+  #   * GitHub 匿名搜索接口限 10 次/分钟；Stack Overflow 匿名额度约 300 次/天，
+  #     不要把 max_pages 调得太大。
+  # ---------------------------------------------------------------------------
+  bilibili_ranking:
+    name: B站热门排行榜
+    aliases: [b站排行, b站热门, 排行榜, bilibili排行]
+    source: json
+    start_urls:
+      - "https://api.bilibili.com/x/web-interface/ranking/v2?rid=0&type=all"
+    headers:
+      Referer: "https://www.bilibili.com/"
+    respect_robots: false
+    list:
+      container: "data.list"
+      fields:
+        bvid: "bvid"
+        title: "title"
+        author: "owner.name"
+        play: "stat.view"
+        category: "tname"
+        url:
+          template: "https://www.bilibili.com/video/{bvid}"
+    unique_by: [bvid]
+    output: data/bilibili_ranking
+    max_pages: 1
+
+  # 热门视频（综合热门，pn 翻页）：与排行榜不同，这里按推荐时间流排序。
+  bilibili_popular:
+    name: B站综合热门（按页翻）
+    aliases: [b站热门视频, b站综合热门, bilibili_popular]
+    source: json
+    start_urls:
+      - "https://api.bilibili.com/x/web-interface/popular?pn={page}&ps=20"
+    headers:
+      Referer: "https://www.bilibili.com/"
+    respect_robots: false
+    list:
+      container: "data.list"
+      fields:
+        bvid: "bvid"
+        title: "title"
+        author: "owner.name"
+        play: "stat.view"
+        like: "stat.like"
+        duration: "duration"
+        pubdate: "pubdate"
+        url:
+          template: "https://www.bilibili.com/video/{bvid}"
+    unique_by: [bvid]
+    output: data/bilibili_popular
+    max_pages: 2
+
+  # 视频详情：关键词位置填 BV 号（如 BV1GJ411x7h7），单条接口。
+  # 解析层支持"点路径指向单个对象"，所以 container 直接写 data。
+  bilibili_video:
+    name: B站视频详情（关键词填 BV 号）
+    aliases: [b站视频, bv号, bilibili视频, 视频详情]
+    source: json
+    start_urls:
+      - "https://api.bilibili.com/x/web-interface/view?bvid={keyword}"
+    headers:
+      Referer: "https://www.bilibili.com/"
+    respect_robots: false
+    list:
+      container: "data"
+      fields:
+        bvid: "bvid"
+        title: "title"
+        author: "owner.name"
+        pubdate: "pubdate"
+        duration: "duration"
+        views: "stat.view"
+        likes: "stat.like"
+        coins: "stat.coin"
+        favorites: "stat.favorite"
+        replies: "stat.reply"
+        desc:
+          path: "desc"
+          replace: [["\n", " "]]
+        url:
+          template: "https://www.bilibili.com/video/{bvid}"
+    unique_by: [bvid]
+    output: data/bilibili_video
+    max_pages: 1
+
+  # 相关推荐：关键词位置填 BV 号，返回该视频的推荐列表。
+  bilibili_related:
+    name: B站相关推荐（关键词填 BV 号）
+    aliases: [b站相关, 相关推荐, bilibili相关]
+    source: json
+    start_urls:
+      - "https://api.bilibili.com/x/web-interface/archive/related?bvid={keyword}"
+    headers:
+      Referer: "https://www.bilibili.com/"
+    respect_robots: false
+    list:
+      container: "data"
+      fields:
+        bvid: "bvid"
+        title: "title"
+        author: "owner.name"
+        play: "stat.view"
+        duration: "duration"
+        pubdate: "pubdate"
+        url:
+          template: "https://www.bilibili.com/video/{bvid}"
+    unique_by: [bvid]
+    output: data/bilibili_related
+    max_pages: 1
+
+  github_search:
+    name: GitHub 仓库搜索
+    aliases: [github, 开源仓库, github搜索]
+    source: json
+    start_urls:
+      - "https://api.github.com/search/repositories?q={keyword}&sort=stars&order=desc&per_page=20&page={page}"
+    headers:
+      Accept: "application/vnd.github+json"
+    list:
+      container: "items"
+      fields:
+        repo: "full_name"
+        description: "description"
+        stars: "stargazers_count"
+        language: "language"
+        updated: "updated_at"
+        url: "html_url"
+    unique_by: [repo]
+    output: data/github_search
+    max_pages: 2
+
+  stackoverflow_search:
+    name: Stack Overflow 搜索
+    aliases: [stackoverflow, stack overflow, 堆栈溢出]
+    source: json
+    start_urls:
+      - "https://api.stackexchange.com/2.3/search/advanced?order=desc&sort=relevance&q={keyword}&site=stackoverflow&pagesize=20&page={page}"
+    list:
+      container: "items"
+      fields:
+        question_id: "question_id"
+        title: "title"
+        score: "score"
+        answers: "answer_count"
+        answered: "is_answered"
+        author: "owner.display_name"
+        created: "creation_date"
+        url: "link"
+    unique_by: [question_id]
+    output: data/stackoverflow_search
+    max_pages: 2

@@ -1,0 +1,12 @@
+requests>=2.31,<3
+beautifulsoup4>=4.12,<5
+soupsieve>=2.0,<4
+PyYAML>=6.0,<7
+lxml>=5.0
+PyMySQL>=1.1,<2
+websocket-client>=1.7,<2
+# charset-normalizer comes with requests (encoding detection for Chinese sites)
+# JS 渲染 / 页面点选走系统 Edge 或 Chrome 的 DevTools 协议（crawler/cdp.py），
+# 只依赖 websocket-client，不再打包 Playwright 自带的 node.exe。
+# Tests use stdlib unittest:
+#   python -m unittest discover -s tests -t . -v

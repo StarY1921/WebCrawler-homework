@@ -1,0 +1,1348 @@
+"""命令行入口：run / list / check / retry。
+
+四个命令各有明确用途：
+
+    list   看看配了哪些站点
+    check  抓起始页并打印命中条数 + 首条样例，用来验证选择器（最常用）
+    run    正式抓取并落盘
+    retry  只补跑失败清单里的详情页，按唯一键回写已有输出
+
+把 check 单独做出来，是因为新手 80% 的时间耗在"为什么一条都没抓到"上。
+先 check 再 run，比直接跑完看空 CSV 高效得多。
+"""
+
+from __future__ import annotations
+
+import argparse
+import getpass
+import json
+import logging
+import os
+import sqlite3
+import sys
+import threading
+import time
+import unicodedata
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from . import __version__
+from .account_flow import prepare_account_states
+from .account_login import AccountLoginError, LoginNeedsHuman, auto_login
+from .accounts import (
+    AccountError,
+    delete_account,
+    import_account,
+    list_accounts,
+    load_account,
+    parse_accounts_file,
+    read_import_file,
+    set_primary,
+    state_path,
+)
+from .config import AppConfig, ConfigError, SiteConfig, load_config
+from .config_check import (
+    format_report_text as format_config_report,
+    inspect_config,
+    report_json as config_report_json,
+)
+from .alerts import ALERT_MODES, AlertError, send_alert, should_alert
+from .failures import FailureStore, failure_path
+from .fetcher import Fetcher
+from .http_cache import cache_path_for
+from .login import login_site, login_state_path, state_base_dir, state_cookies, state_summary
+from .paths import bundled_root, resolve_config
+from .pipeline import Pipeline, with_auto_dedupe
+from .quality import format_quality_line
+from .retry import merge_outputs, retry_all_failures
+from .selector_check import format_report_text, run_selector_check
+from .snapshot import compare_and_save, diff_lines
+from .spider import Spider, StopCrawl
+from .storage_mysql import MysqlError
+
+logger = logging.getLogger("crawler")
+
+
+# ---------------------------------------------------------------------------
+# 参数
+# ---------------------------------------------------------------------------
+
+# 让 -c/-v 既能写在子命令前，也能写在子命令后。
+# default=SUPPRESS 是关键：子命令里没写时不要覆盖顶层的值。
+_COMMON_AFTER = dict(default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+
+
+def _env_int(name: str, default: int) -> int:
+    """读取整数环境变量；值非法时回退默认值，不让命令直接崩掉。"""
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        return default
+
+
+def _parse_vars(pairs: Optional[list[str]]) -> Dict[str, str]:
+    """把 --var oid=123 解析成 {"oid": "123"}；格式错误抛 ValueError。"""
+    result: Dict[str, str] = {}
+    for item in pairs or []:
+        name, sep, value = str(item).partition("=")
+        name = name.strip()
+        if not sep or not name:
+            raise ValueError(f"变量格式应为 NAME=VALUE：{item!r}")
+        result[name] = value.strip()
+    return result
+
+
+def _add_mysql_args(parser: argparse.ArgumentParser, title: str) -> None:
+    """给 run / retry 共用一组 MySQL 连接参数，默认值读环境变量。"""
+    group = parser.add_argument_group(title)
+    group.add_argument(
+        "--mysql-host", default=os.environ.get("CRAWLER_MYSQL_HOST", "127.0.0.1"),
+        help="MySQL 地址（默认 127.0.0.1）",
+    )
+    group.add_argument(
+        "--mysql-port", type=int, default=_env_int("CRAWLER_MYSQL_PORT", 3306),
+        help="MySQL 端口（默认 3306）",
+    )
+    group.add_argument(
+        "--mysql-user", default=os.environ.get("CRAWLER_MYSQL_USER", "root"),
+        help="MySQL 用户名（默认 root）",
+    )
+    group.add_argument(
+        "--mysql-password", default=os.environ.get("CRAWLER_MYSQL_PASSWORD", ""),
+        help="MySQL 密码（也可用环境变量 CRAWLER_MYSQL_PASSWORD）",
+    )
+    group.add_argument(
+        "--mysql-database", default=os.environ.get("CRAWLER_MYSQL_DATABASE", "webcrawler"),
+        help="数据库名（默认 webcrawler）",
+    )
+    group.add_argument(
+        "--mysql-table", default=os.environ.get("CRAWLER_MYSQL_TABLE", "crawler_items"),
+        help="表名（默认 crawler_items）",
+    )
+    group.add_argument(
+        "--mysql-no-create-db", action="store_true",
+        help="不自动创建数据库（默认会自动建库）",
+    )
+
+
+def _add_account_args(parser: argparse.ArgumentParser) -> None:
+    """run / check / retry / refresh 共用账号保底参数。"""
+    parser.add_argument(
+        "--account", action="append", metavar="NAME",
+        help="指定账号，可重复；第一个是主账号，其余按顺序保底",
+    )
+    parser.add_argument(
+        "--no-auto-login", action="store_true",
+        help="登录态失效时不使用保存的账号密码自动登录",
+    )
+    parser.add_argument(
+        "--no-accounts", action="store_true",
+        help="忽略账号库，只用 --storage-state / 默认登录态",
+    )
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="crawler",
+        description="配置化网页爬虫：YAML 描述站点，支持翻页、详情页、去重、CSV/JSONL 输出。",
+    )
+    parser.add_argument(
+        "-c", "--config", default=None,
+        help="站点配置文件（默认 exe 旁的 config/sites.yaml；缺失时自动复制内置配置）",
+    )
+    parser.add_argument("-v", "--verbose", action="store_true", help="输出调试日志")
+    parser.add_argument(
+        "--version", action="version", version=f"%(prog)s {__version__}"
+    )
+
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    run = sub.add_parser("run", help="按站点配置执行一次抓取")
+    run.add_argument("site", help="站点 key（sites 下的名字）")
+    run.add_argument("-o", "--out", help="输出路径前缀，默认取站点配置里的 output")
+    run.add_argument(
+        "-f", "--format", choices=("csv", "jsonl", "sqlite", "mysql", "xlsx", "both", "all"),
+        default="both",
+        help="输出格式（both=csv+jsonl，all=再加 sqlite/xlsx；sqlite / mysql 支持跨次去重）",
+    )
+    run.add_argument("--max-pages", type=int, help="覆盖站点的 max_pages")
+    run.add_argument("--limit", type=int, help="最多写入多少条，到量即停")
+    run.add_argument("--keyword", help="关键词，替换 start_urls 里的 {keyword} 占位符")
+    run.add_argument(
+        "--var", action="append", metavar="NAME=VALUE",
+        help="覆盖站点自定义变量，如 --var oid=123（可重复）",
+    )
+    run.add_argument(
+        "--no-cache", action="store_true",
+        help="关闭 304 本地缓存（默认开启：重复抓取只传验证器，内容没变就不重下正文）",
+    )
+    run.add_argument(
+        "--auto-dedupe", action="store_true",
+        help="有 unique_by 的站点额外写一份 SQLite，跨次运行跳过已抓条目",
+    )
+    run.add_argument("--webhook", help="运行结束发送告警的 Webhook 地址")
+    run.add_argument(
+        "--alert-on", choices=ALERT_MODES, default="fail",
+        help="告警条件：fail=失败或没有新数据，error=有错误，empty=没有新数据，"
+        "changed=有新增或内容变化，always=每次，never=从不",
+    )
+    run.add_argument("--delay", type=float, help="覆盖请求间隔（秒）")
+    run.add_argument(
+        "--concurrency", type=int, metavar="N",
+        help="详情页并发数 1–4（默认 1；列表页始终顺序翻页）",
+    )
+    run.add_argument("--jitter", type=float, help="覆盖随机抖动上限（秒）")
+    run.add_argument(
+        "--no-robots", action="store_true",
+        help="忽略 robots.txt（仅在你确认有权抓取时使用）",
+    )
+    run.add_argument("--user-agent", help="覆盖 User-Agent")
+    run.add_argument(
+        "--storage-state",
+        help="登录态 JSON（crawler login 生成）；默认自动使用 data/<站点>.storage.json",
+    )
+    _add_account_args(run)
+    run.add_argument(
+        "--ua-pool", action="append", metavar="UA",
+        help="UA 池，可重复；按请求随机切换（与 --user-agent 同时给出时以单个 UA 为准）",
+    )
+    run.add_argument(
+        "--proxy-pool", action="append", metavar="URL",
+        help="代理池，可重复；按请求轮换，例如 http://127.0.0.1:7890",
+    )
+
+    _add_mysql_args(run, "MySQL 输出（-f mysql 时使用）")
+
+    run.add_argument(
+        "--dry-run", action="store_true",
+        help="只打印结果、不写文件，用来快速验证选择器（建议配合 --limit）",
+    )
+    run.add_argument("-c", "--config", **_COMMON_AFTER)
+    run.add_argument("-v", "--verbose", action="store_true", default=argparse.SUPPRESS)
+
+    listing = sub.add_parser("list", help="列出所有已配置站点")
+    listing.add_argument("-c", "--config", **_COMMON_AFTER)
+    listing.add_argument("-v", "--verbose", action="store_true", default=argparse.SUPPRESS)
+
+    config_check = sub.add_parser(
+        "check-config", help="静态体检：不联网检查站点配置与本地文件"
+    )
+    config_check.add_argument(
+        "--strict", action="store_true", help="有警告也返回非零退出码（适合 CI）"
+    )
+    config_check.add_argument("--json", action="store_true", help="以 JSON 输出")
+    config_check.add_argument("-c", "--config", **_COMMON_AFTER)
+    config_check.add_argument(
+        "-v", "--verbose", action="store_true", default=argparse.SUPPRESS
+    )
+
+    check = sub.add_parser("check", help="抓起始页并检查选择器命中情况")
+    check.add_argument("site", help="站点 key")
+    check.add_argument("--show", type=int, default=3, help="展示前几条样例（默认 3）")
+    check.add_argument("--url", help="覆盖起始 URL，只校验这一页")
+    check.add_argument("--keyword", help="关键词，替换 start_urls 里的 {keyword}")
+    check.add_argument(
+        "--var", action="append", metavar="NAME=VALUE",
+        help="覆盖站点自定义变量，如 --var oid=123（可重复）",
+    )
+    check.add_argument("--no-robots", action="store_true", help="忽略 robots.txt")
+    check.add_argument("--user-agent", help="覆盖 User-Agent")
+    check.add_argument(
+        "--storage-state",
+        help="登录态 JSON（crawler login 生成）；默认自动使用 data/<站点>.storage.json",
+    )
+    _add_account_args(check)
+    check.add_argument(
+        "--ua-pool", action="append", metavar="UA",
+        help="UA 池，可重复；按请求随机切换",
+    )
+    check.add_argument(
+        "--proxy-pool", action="append", metavar="URL",
+        help="代理池，可重复；按请求轮换",
+    )
+    check.add_argument("-c", "--config", **_COMMON_AFTER)
+    check.add_argument("-v", "--verbose", action="store_true", default=argparse.SUPPRESS)
+
+    retry = sub.add_parser("retry", help="只补跑失败清单里的详情页 / 列表页")
+    retry.add_argument("site", help="站点 key")
+    retry.add_argument("-o", "--out", help="输出路径前缀；默认与上次相同")
+    retry.add_argument("--limit", type=int, help="本次最多补跑多少条")
+    retry.add_argument("--delay", type=float, help="覆盖请求间隔（秒）")
+    retry.add_argument("--no-robots", action="store_true", help="忽略 robots.txt")
+    retry.add_argument("--user-agent", help="覆盖 User-Agent")
+    retry.add_argument(
+        "--storage-state",
+        help="登录态 JSON；不填时自动使用 data/<站点>.storage.json",
+    )
+    _add_account_args(retry)
+    retry.add_argument(
+        "--mysql", action="store_true",
+        help="同时把补跑结果写回 MySQL（-f mysql 的任务用）",
+    )
+    _add_mysql_args(retry, "MySQL 回写（--mysql 时使用）")
+    retry.add_argument("-c", "--config", **_COMMON_AFTER)
+    retry.add_argument("-v", "--verbose", action="store_true", default=argparse.SUPPRESS)
+
+    login = sub.add_parser("login", help="打开浏览器手动登录，保存 Cookie 供后续抓取使用")
+    login.add_argument("site", help="站点 key")
+    login.add_argument("--url", help="要打开的登录页；默认取该站点第一个 start_urls")
+    login.add_argument(
+        "-o", "--out",
+        help="登录态保存路径；默认 data/<站点>.storage.json",
+    )
+    login.add_argument("--timeout", type=float, default=600.0, help="等待登录的最长秒数（默认 600）")
+    login.add_argument("-c", "--config", **_COMMON_AFTER)
+    login.add_argument("-v", "--verbose", action="store_true", default=argparse.SUPPRESS)
+
+    refresh = sub.add_parser("refresh", help="用登录态访问一次站点，刷新 Cookie 并回写")
+    refresh.add_argument("site", help="站点 key")
+    refresh.add_argument("--url", help="用于保活的地址；默认取第一个 start_urls")
+    refresh.add_argument("--delay", type=float, help="覆盖请求间隔（秒）")
+    refresh.add_argument("--no-robots", action="store_true", help="忽略 robots.txt")
+    refresh.add_argument("--user-agent", help="覆盖 User-Agent")
+    refresh.add_argument(
+        "--storage-state",
+        help="登录态 JSON；不填时自动使用 data/<站点>.storage.json",
+    )
+    _add_account_args(refresh)
+    refresh.add_argument("-c", "--config", **_COMMON_AFTER)
+    refresh.add_argument("-v", "--verbose", action="store_true", default=argparse.SUPPRESS)
+
+    cookies = sub.add_parser("cookies", help="查看登录态里的全部 Cookie（默认打码）")
+    cookies.add_argument("site", help="站点 key")
+    cookies.add_argument(
+        "--show-values", action="store_true",
+        help="显示明文 Cookie 值（会出现在终端历史里，谨慎使用）",
+    )
+    cookies.add_argument("--json", action="store_true", help="以 JSON 输出")
+    cookies.add_argument(
+        "--storage-state",
+        help="指定登录态 JSON；默认自动使用 data/<站点>.storage.json",
+    )
+    cookies.add_argument("-c", "--config", **_COMMON_AFTER)
+    cookies.add_argument("-v", "--verbose", action="store_true", default=argparse.SUPPRESS)
+
+    accounts = sub.add_parser(
+        "accounts", help="账号库：导入 Cookie / 账号密码、设置主账号、自动登录"
+    )
+    accounts.add_argument(
+        "action",
+        choices=("list", "import", "remove", "use", "login"),
+        help="list=列表，import=导入，remove=删除，use=设为主账号，login=立即自动登录",
+    )
+    accounts.add_argument("site", help="站点 key")
+    accounts.add_argument("name", nargs="?", help="账号名（也可用 --name）")
+    accounts.add_argument("--name", dest="name_option", help="账号名")
+    accounts.add_argument("--username", help="账号用户名（导入时使用）")
+    accounts.add_argument(
+        "--password", help="账号密码（不推荐：会进终端历史；建议改用 --password-stdin）"
+    )
+    accounts.add_argument(
+        "--password-stdin", action="store_true", help="从标准输入读一行密码"
+    )
+    accounts.add_argument(
+        "--cookie", help='浏览器里的 Cookie 头，如 "SESSDATA=...; bili_jct=..."'
+    )
+    accounts.add_argument("--cookie-file", help="从文件读 Cookie 头或 cookies.txt")
+    accounts.add_argument(
+        "--state-file", help="导入已有的 Playwright storage_state JSON"
+    )
+    accounts.add_argument("--file", help="批量导入 JSON / CSV（name,username,password,cookie,note）")
+    accounts.add_argument("--note", help="备注")
+    accounts.add_argument(
+        "--primary", action="store_true", help="导入后设为主账号"
+    )
+    accounts.add_argument("-c", "--config", **_COMMON_AFTER)
+    accounts.add_argument("-v", "--verbose", action="store_true", default=argparse.SUPPRESS)
+
+    return parser
+
+
+# ---------------------------------------------------------------------------
+# 主流程
+# ---------------------------------------------------------------------------
+
+def main(argv: Optional[list[str]] = None) -> int:
+    args = build_parser().parse_args(argv)
+    verbose = bool(getattr(args, "verbose", False))
+    logging.basicConfig(
+        level=logging.DEBUG if verbose else logging.INFO,
+        format="%(asctime)s  %(levelname)-5s  %(message)s",
+        datefmt="%H:%M:%S",
+    )
+
+    try:
+        if args.config:
+            config_path = Path(args.config).expanduser()
+        else:
+            # 打包版首次运行：exe 旁没有 config 时，从内置资源复制一份出来
+            base_dir = (
+                Path(sys.executable).resolve().parent
+                if getattr(sys, "frozen", False)
+                else Path.cwd()
+            )
+            config_path = resolve_config(base_dir, bundled_root())
+            print(f"已准备配置文件：{config_path}", file=sys.stderr)
+        args.config = str(config_path)
+        config = load_config(config_path)
+    except FileNotFoundError as exc:
+        print(f"配置错误：{exc}", file=sys.stderr)
+        return 2
+    except ConfigError as exc:
+        print(f"配置错误：{exc}", file=sys.stderr)
+        return 2
+
+    if args.command == "list":
+        return _cmd_list(config)
+    if args.command == "check-config":
+        return _cmd_check_config(config, args)
+
+    try:
+        site = config.get(args.site)
+    except ConfigError as exc:
+        print(f"配置错误：{exc}", file=sys.stderr)
+        return 2
+
+    try:
+        if args.command == "check":
+            return _cmd_check(site, args)
+        if args.command == "login":
+            return _cmd_login(site, args)
+        if args.command == "refresh":
+            return _cmd_refresh(site, args)
+        if args.command == "cookies":
+            return _cmd_cookies(site, args)
+        if args.command == "accounts":
+            return _cmd_accounts(site, args)
+        if args.command == "retry":
+            return _cmd_retry(site, args)
+        return _cmd_run(site, args)
+    except KeyboardInterrupt:
+        # Pipeline 的每条 flush 保证 Ctrl+C 时已抓数据不会丢
+        print("\n已中断：已抓到的数据已经写入磁盘", file=sys.stderr)
+        return 130
+    except MysqlError as exc:
+        print(f"MySQL 写入失败：{exc}", file=sys.stderr)
+        print("已抓到的数据仍保存在 CSV / JSONL 中（如果同时启用了这些格式）", file=sys.stderr)
+        return 1
+    except sqlite3.Error as exc:
+        # 锁库 / 磁盘满等写库错误不再伪装成"重复"，直接给出可读提示
+        print(f"SQLite 写入失败：{exc}", file=sys.stderr)
+        print("已抓到的数据仍保存在 CSV / JSONL 中（如果同时启用了这些格式）", file=sys.stderr)
+        return 1
+
+
+# ---------------------------------------------------------------------------
+# list
+# ---------------------------------------------------------------------------
+
+def _width(text: str) -> int:
+    """终端显示宽度：中文按 2 列算，避免列表表格错位。"""
+    return sum(
+        2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+        for ch in text
+    )
+
+
+def _pad(text: str, width: int) -> str:
+    return text + " " * max(0, width - _width(text))
+
+
+def _cmd_list(config: AppConfig) -> int:
+    print(f"配置文件：{config.path}")
+    print(f"共 {len(config.sites)} 个站点\n")
+
+    print(_pad("KEY", 22) + _pad("名称", 38) + _pad("页数", 6) + "起始 URL")
+    print("-" * 100)
+    for key, site in config.sites.items():
+        urls = "、".join(site.start_urls[:2])
+        if len(site.start_urls) > 2:
+            urls += " …"
+        name = site.name + (" · 关键词" if site.needs_keyword else "")
+        print(
+            _pad(key, 22)
+            + _pad(name, 38)
+            + _pad(str(site.max_pages), 6)
+            + urls
+        )
+
+    name = "WebCrawler.exe --cli" if getattr(sys, "frozen", False) else "python -m crawler"
+    print(f"\n用法：{name} check <KEY>   # 先验证选择器")
+    print(f"      {name} run <KEY>     # 再正式抓取")
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# check-config
+# ---------------------------------------------------------------------------
+
+def _cmd_check_config(config: AppConfig, args: argparse.Namespace) -> int:
+    """静态体检：不联网，检查 YAML 配置组合与登录态文件。"""
+    report = inspect_config(
+        config, base_dir=state_base_dir(Path(str(config.path)))
+    )
+    if getattr(args, "json", False):
+        print(config_report_json(report))
+    else:
+        print(format_config_report(report))
+    if report.errors:
+        return 1
+    if getattr(args, "strict", False) and report.warnings:
+        return 1
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# check
+# ---------------------------------------------------------------------------
+
+def _resolve_storage_state(
+    site: SiteConfig, args: argparse.Namespace
+) -> Optional[str]:
+    """登录态优先级：命令行 > 站点配置 > 默认 data/<key>.storage.json。"""
+    explicit = getattr(args, "storage_state", None)
+    if explicit:
+        return str(explicit)
+    if site.storage_state:
+        return str(site.storage_state)
+    config_path = Path(str(getattr(args, "config", "config/sites.yaml")))
+    default = login_state_path(state_base_dir(config_path), site.key)
+    if default.is_file():
+        return str(default)
+    return None
+
+
+def _prepare_run_state(
+    site: SiteConfig, args: argparse.Namespace, logger: logging.Logger
+) -> tuple[Optional[str], List[str]]:
+    """运行前的登录态保底：显式 > 站点配置 > 主账号/备用账号 > 默认 > 匿名。"""
+    explicit = getattr(args, "storage_state", None)
+    if explicit:
+        return str(explicit), []
+    if site.storage_state:
+        return str(site.storage_state), []
+    if getattr(args, "no_accounts", False):
+        return _resolve_storage_state(site, args), []
+
+    base_dir = state_base_dir(Path(str(getattr(args, "config", "config/sites.yaml"))))
+    requested = getattr(args, "account", None) or []
+    states, attempts = prepare_account_states(
+        base_dir,
+        site,
+        requested=requested,
+        auto_login_enabled=not getattr(args, "no_auto_login", False),
+        logger=logger,
+    )
+    if states:
+        chosen = next(
+            (item for item in attempts if item.state == states[0]), None
+        )
+        if chosen is not None:
+            mode = "自动登录" if chosen.auto_logged else "复用登录态"
+            logger.info("账号保底：使用 %s（%s）", chosen.name, mode)
+        if len(states) > 1:
+            logger.info("账号保底：另有 %d 个备用账号可用", len(states) - 1)
+        return states[0], states[1:]
+
+    legacy = _resolve_storage_state(site, args)
+    if legacy:
+        logger.info("账号保底：没有可用账号，使用默认登录态")
+        return legacy, []
+    if attempts:
+        logger.warning("账号保底：所有账号都不可用，按匿名请求继续")
+    return None, []
+
+
+def _cmd_check(site: SiteConfig, args: argparse.Namespace) -> int:
+    keyword = str(getattr(args, "keyword", "") or "").strip()
+    if site.needs_keyword and not keyword:
+        print(
+            f"站点 {site.key} 需要关键词：请加 --keyword，例如 --keyword 猫",
+            file=sys.stderr,
+        )
+        return 2
+    try:
+        variables = _parse_vars(getattr(args, "var", None))
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    for name in variables:
+        if name not in site.variables:
+            print(
+                f"提示：站点 {site.key} 没有变量 {name}，--var 不会生效",
+                file=sys.stderr,
+            )
+    logger = logging.getLogger("crawler")
+    state, _fallback = _prepare_run_state(site, args, logger)
+    report = run_selector_check(
+        site,
+        url=getattr(args, "url", None),
+        keyword=keyword,
+        variables=variables,
+        storage_state=state,
+        show=max(0, int(args.show)),
+        respect_robots=False if args.no_robots else None,
+        user_agent=args.user_agent,
+        user_agents=getattr(args, "ua_pool", None),
+        proxies=getattr(args, "proxy_pool", None),
+    )
+    print(format_report_text(report))
+    if report.error:
+        return 1
+    # 命中 0 条视为失败，方便脚本/CI 判断选择器是否真的可用
+    return 0 if report.hits > 0 else 1
+
+
+# ---------------------------------------------------------------------------
+# accounts
+# ---------------------------------------------------------------------------
+
+def _read_imported_text(args: argparse.Namespace) -> tuple[str, str]:
+    """返回 (cookie_text, state_text)；--cookie-file 自动区分 JSON 与 cookies.txt。"""
+    from .accounts import parse_storage_state
+
+    state_text = ""
+    cookie_text = str(getattr(args, "cookie", "") or "")
+    if getattr(args, "state_file", None):
+        state_text = read_import_file(Path(str(args.state_file)))
+    if getattr(args, "cookie_file", None):
+        text = read_import_file(Path(str(args.cookie_file)))
+        if parse_storage_state(text) is not None:
+            state_text = state_text or text
+        else:
+            # cookies.txt 与 Cookie 头都交给解析器自动识别
+            cookie_text = cookie_text or text
+    return cookie_text, state_text
+
+
+def _cmd_accounts(site: SiteConfig, args: argparse.Namespace) -> int:
+    base_dir = state_base_dir(Path(str(args.config)))
+    action = str(args.action)
+
+    if action == "list":
+        rows = list_accounts(base_dir, site.key)
+        if not rows:
+            print(f"站点 {site.key} 还没有账号；用 accounts import 导入 Cookie 或账号密码。")
+            return 0
+        print(f"站点：{site.key}（{site.name}）  账号目录：{base_dir / 'data' / 'accounts' / site.key}")
+        print()
+        print(f"{'主':<2} {'账号':<18} {'用户名':<20} {'密码':<4} {'Cookie':<6} {'状态'}")
+        print("-" * 82)
+        for item in rows:
+            state = "可用" if item.state_exists and not item.state.get("error") else "未登录"
+            if item.state.get("error"):
+                state = "损坏"
+            print(
+                f"{'*' if item.primary else '':<2} {item.name[:18]:<18} "
+                f"{item.username[:20]:<20} {'已存' if item.has_password else '-':<4} "
+                f"{item.cookies:<6} {state}"
+            )
+            if item.last_error:
+                print(f"   ! {item.last_error[:90]}")
+        return 0
+
+    if action == "remove":
+        name = str(args.name or args.name_option or "").strip()
+        if not name:
+            print("需要账号名：accounts remove <站点> <账号名>", file=sys.stderr)
+            return 2
+        removed = delete_account(base_dir, site.key, name)
+        print(f"已删除 {len(removed)} 个文件。" if removed else "账号不存在。")
+        return 0 if removed else 1
+
+    if action == "use":
+        name = str(args.name or args.name_option or "").strip()
+        if not name:
+            print("需要账号名：accounts use <站点> <账号名>", file=sys.stderr)
+            return 2
+        try:
+            set_primary(base_dir, site.key, name)
+        except AccountError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        print(f"已把 {name} 设为主账号；run / check / retry 会优先使用。")
+        return 0
+
+    if action == "login":
+        name = str(args.name or args.name_option or "").strip()
+        if not name:
+            print("需要账号名：accounts login <站点> <账号名>", file=sys.stderr)
+            return 2
+        account = load_account(base_dir, site.key, name)
+        if account is None:
+            print(f"账号不存在：{name}", file=sys.stderr)
+            return 1
+        username = str(account.get("username") or "")
+        password = str(account.get("password") or "")
+        if not username or not password:
+            print("账号没有保存用户名或密码，无法自动登录；请重新导入。", file=sys.stderr)
+            return 2
+        if site.login is None:
+            print(
+                f"站点 {site.key} 没有配置 login 规则；请在 sites.yaml 增加 "
+                "login.url / username / password 选择器。",
+                file=sys.stderr,
+            )
+            return 2
+        try:
+            result = auto_login(
+                site,
+                username=username,
+                password=password,
+                state_file=state_path(base_dir, site.key, name),
+                logger=logging.getLogger("crawler"),
+            )
+        except LoginNeedsHuman as exc:
+            print(f"需要人工完成验证：{exc}", file=sys.stderr)
+            print(f"请运行：crawler login {site.key}（完成后可用 accounts import 导入）")
+            return 1
+        except (AccountLoginError, OSError) as exc:
+            print(f"自动登录失败：{exc}", file=sys.stderr)
+            return 1
+        print(f"登录成功：{result['path']}（{result['cookies']} 条 Cookie）")
+        return 0
+
+    # import
+    if getattr(args, "file", None):
+        try:
+            text = read_import_file(Path(str(args.file)))
+            items = parse_accounts_file(text)
+        except AccountError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        if not items:
+            print("批量文件里没有可用账号（需要 name/username/password/cookie 列）", file=sys.stderr)
+            return 2
+        count = 0
+        for index, item in enumerate(items):
+            try:
+                summary = import_account(
+                    base_dir,
+                    site.key,
+                    item.name,
+                    username=item.username,
+                    password=item.password,
+                    note=item.note,
+                    url=site.start_urls[0],
+                    cookie_text=item.cookie_text,
+                    state_text=item.state_text,
+                    make_primary=bool(args.primary and index == 0),
+                )
+            except AccountError as exc:
+                print(f"跳过 {item.name}：{exc}", file=sys.stderr)
+                continue
+            count += 1
+            print(
+                f"已导入 {summary['name']}：Cookie {summary['cookies']} 条"
+                f"{'，已保存密码' if summary['has_password'] else ''}"
+            )
+        return 0 if count else 1
+
+    name = str(args.name or args.name_option or "").strip()
+    if not name:
+        print("需要账号名：accounts import <站点> --name 名字 ...", file=sys.stderr)
+        return 2
+    cookie_text, state_text = _read_imported_text(args)
+    username = str(args.username or "").strip()
+    password = str(args.password or "")
+    if getattr(args, "password_stdin", False):
+        password = sys.stdin.readline().rstrip("\r\n")
+    elif username and not password and not cookie_text and not state_text:
+        try:
+            password = getpass.getpass("密码（输入不回显）：")
+        except (EOFError, KeyboardInterrupt):
+            password = ""
+    if not cookie_text and not state_text and not (username and password):
+        print(
+            "没有可导入的内容：至少给 --cookie / --state-file，或 --username + 密码",
+            file=sys.stderr,
+        )
+        return 2
+
+    try:
+        summary = import_account(
+            base_dir,
+            site.key,
+            name,
+            username=username,
+            password=password,
+            note=str(args.note or ""),
+            url=site.start_urls[0],
+            cookie_text=cookie_text,
+            state_text=state_text,
+            make_primary=bool(args.primary),
+        )
+    except AccountError as exc:
+        print(f"导入失败：{exc}", file=sys.stderr)
+        return 2
+    print(
+        f"已导入账号 {summary['name']}：Cookie {summary['cookies']} 条"
+        f"{'，已保存密码' if summary['has_password'] else ''}"
+    )
+    if summary["cookies"] == 0:
+        print("提示：还没有登录态；请运行 accounts login 自动登录，或 crawler login 人工登录。")
+    return 0
+
+
+def _cmd_login(site: SiteConfig, args: argparse.Namespace) -> int:
+    """打开可见浏览器，等用户手动登录 / 过验证码后保存 Cookie。"""
+    path = (
+        Path(str(args.out)).expanduser()
+        if getattr(args, "out", None)
+        else login_state_path(
+            state_base_dir(Path(str(getattr(args, "config", "config/sites.yaml")))),
+            site.key,
+        )
+    )
+    target = getattr(args, "url", "") or site.start_urls[0]
+    print(f"登录态保存到：{path}")
+    print(f"即将打开浏览器：{target}")
+    print("请在浏览器窗口里完成登录 / 验证码；完成后回到这里按 Enter。")
+
+    timeout = float(getattr(args, "timeout", 600.0))
+
+    def wait_for_user() -> None:
+        holder: Dict[str, Any] = {}
+
+        def ask() -> None:
+            try:
+                input("登录完成后按 Enter…")
+                holder["done"] = True
+            except EOFError as exc:  # 没有交互终端
+                holder["error"] = exc
+
+        worker = threading.Thread(target=ask, daemon=True)
+        worker.start()
+        worker.join(max(1.0, timeout))
+        if worker.is_alive():
+            raise RuntimeError(f"等待登录超过 {timeout:.0f} 秒")
+        if holder.get("error") is not None:
+            raise RuntimeError("没有可交互的终端，无法等待登录完成")
+
+    try:
+        result = login_site(
+            site,
+            path,
+            url=getattr(args, "url", "") or "",
+            wait_for_user=wait_for_user,
+            timeout=timeout,
+            logger=logger,
+        )
+    except Exception as exc:  # noqa: BLE001 - 浏览器/文件异常都要给出可读提示
+        print(f"登录失败：{exc}", file=sys.stderr)
+        return 1
+
+    print(f"已保存 {result['cookies']} 条 Cookie。")
+    print("之后 run / check 会自动使用这份登录态；过期后重跑 login。")
+    return 0
+
+
+def _cmd_refresh(site: SiteConfig, args: argparse.Namespace) -> int:
+    """访问一次站点，把 Set-Cookie 合并回登录态；适合计划任务保活。"""
+    logger = logging.getLogger("crawler")
+    state, _fallback = _prepare_run_state(site, args, logger)
+    if not state:
+        print(
+            f"站点 {site.key} 没有登录态；先运行 crawler login {site.key}",
+            file=sys.stderr,
+        )
+        return 2
+    if args.delay is not None:
+        if args.delay < 0:
+            print("--delay 不能为负数", file=sys.stderr)
+            return 2
+        site.delay = args.delay
+
+    target = getattr(args, "url", "") or site.start_urls[0]
+    target = target.replace("{keyword}", "").replace("{page}", "1")
+    for name, value in (site.variables or {}).items():
+        target = target.replace("{" + name + "}", str(value))
+
+    try:
+        with Fetcher(
+            site,
+            respect_robots=False if args.no_robots else None,
+            user_agent=args.user_agent,
+            storage_state=state,
+        ) as fetcher:
+            resp = fetcher.get(target)
+    except Exception as exc:  # noqa: BLE001 - 网络异常要给出可读提示
+        print(f"刷新失败：{exc}", file=sys.stderr)
+        return 1
+
+    print(f"刷新完成：HTTP {resp.status}；登录态：{state}")
+    return 0
+
+
+def _mask_cookie_value(value: Any) -> str:
+    text = str(value or "")
+    if not text:
+        return ""
+    if len(text) <= 4:
+        return "***"
+    return "***" + text[-4:]
+
+
+def _cookie_expiry_text(value: Any) -> str:
+    try:
+        if value in (None, "", -1, 0):
+            return "会话"
+        stamp = float(value)
+        if stamp <= 0:
+            return "会话"
+        return time.strftime("%Y-%m-%d %H:%M", time.localtime(stamp))
+    except (TypeError, ValueError, OSError):
+        return str(value)
+
+
+def _cookie_flags(cookie: Dict[str, Any]) -> str:
+    flags = []
+    if cookie.get("httpOnly"):
+        flags.append("HttpOnly")
+    if cookie.get("secure"):
+        flags.append("Secure")
+    same_site = str(cookie.get("sameSite") or "")
+    if same_site:
+        flags.append(same_site)
+    return ",".join(flags)
+
+
+def _mask_origins(origins: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """localStorage 里常放 token，默认输出也要打码。"""
+    masked: List[Dict[str, Any]] = []
+    for item in origins:
+        entry = dict(item)
+        storage = entry.get("localStorage")
+        if isinstance(storage, list):
+            entry["localStorage"] = [
+                {**kv, "value": _mask_cookie_value(kv.get("value"))}
+                if isinstance(kv, dict)
+                else kv
+                for kv in storage
+            ]
+        masked.append(entry)
+    return masked
+
+
+def _cmd_cookies(site: SiteConfig, args: argparse.Namespace) -> int:
+    """读取并打印登录态里的全部 Cookie；默认打码。"""
+    state = _resolve_storage_state(site, args)
+    if not state:
+        print(
+            f"站点 {site.key} 没有登录态；先运行 crawler login {site.key}",
+            file=sys.stderr,
+        )
+        return 2
+    path = Path(state)
+    try:
+        cookies, origins = state_cookies(path)
+        summary = state_summary(path)
+    except ValueError as exc:
+        print(f"读取登录态失败：{exc}", file=sys.stderr)
+        return 1
+
+    show_values = bool(getattr(args, "show_values", False))
+    if show_values:
+        print(
+            "警告：下面会显示明文 Cookie，注意终端历史和截图泄露",
+            file=sys.stderr,
+        )
+
+    if getattr(args, "json", False):
+        payload = {
+            "site": site.key,
+            "path": str(path),
+            "encrypted": bool(summary.get("encrypted")),
+            "cookies": [
+                {
+                    **cookie,
+                    "value": cookie.get("value", "")
+                    if show_values
+                    else _mask_cookie_value(cookie.get("value", "")),
+                }
+                for cookie in cookies
+            ],
+            "origins": origins if show_values else _mask_origins(origins),
+        }
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
+
+    print(f"站点      : {site.key}（{site.name}）")
+    print(f"登录态    : {path}（{'已加密' if summary.get('encrypted') else '明文'}）")
+    print(f"Cookie    : {len(cookies)} 条；localStorage: {len(origins)} 个 origin")
+    if not cookies:
+        return 0
+    header = (
+        f"{'#':>3}  {'名称':<22} {'值':<28} {'域':<24} "
+        f"{'路径':<8} {'过期':<18} 属性"
+    )
+    print()
+    print(header)
+    print("-" * 118)
+    for index, cookie in enumerate(cookies, start=1):
+        name = str(cookie.get("name", ""))[:22]
+        value = (
+            str(cookie.get("value", ""))
+            if show_values
+            else _mask_cookie_value(cookie.get("value", ""))
+        )
+        print(
+            f"{index:>3}  {name:<22} {value[:28]:<28} "
+            f"{str(cookie.get('domain', ''))[:24]:<24} "
+            f"{str(cookie.get('path', ''))[:8]:<8} "
+            f"{_cookie_expiry_text(cookie.get('expires')):<18} "
+            f"{_cookie_flags(cookie)}"
+        )
+    return 0
+
+
+def _cmd_run(site: SiteConfig, args: argparse.Namespace) -> int:
+    keyword = str(getattr(args, "keyword", "") or "").strip()
+    if site.needs_keyword and not keyword:
+        print(
+            f"站点 {site.key} 需要关键词：请加 --keyword，例如 --keyword 猫",
+            file=sys.stderr,
+        )
+        return 2
+    if keyword and not site.needs_keyword:
+        print(
+            f"提示：站点 {site.key} 的 start_urls 没有 {{keyword}}，--keyword 不会生效",
+            file=sys.stderr,
+        )
+    try:
+        variables = _parse_vars(getattr(args, "var", None))
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    for name in variables:
+        if name not in site.variables:
+            print(
+                f"提示：站点 {site.key} 没有变量 {name}，--var 不会生效",
+                file=sys.stderr,
+            )
+
+    # 命令行参数覆盖配置文件，方便临时试跑而不改 YAML
+    if args.max_pages is not None:
+        if args.max_pages < 1:
+            print("--max-pages 必须 >= 1", file=sys.stderr)
+            return 2
+        site.max_pages = args.max_pages
+
+    if args.delay is not None:
+        if args.delay < 0:
+            print("--delay 不能为负数", file=sys.stderr)
+            return 2
+        site.delay = args.delay
+
+    if args.jitter is not None:
+        if args.jitter < 0:
+            print("--jitter 不能为负数", file=sys.stderr)
+            return 2
+        site.jitter = args.jitter
+
+    if args.limit is not None and args.limit < 1:
+        print("--limit 必须 >= 1", file=sys.stderr)
+        return 2
+
+    concurrency = args.concurrency or 1
+    if concurrency < 1 or concurrency > 4:
+        print("--concurrency 必须在 1–4 之间", file=sys.stderr)
+        return 2
+
+    if args.no_robots:
+        logger.warning("已关闭 robots.txt 检查，请确认你有权抓取该站点")
+
+    formats = with_auto_dedupe(
+        [args.format], site.unique_by, bool(args.auto_dedupe)
+    )
+    mysql_options = None
+    if "mysql" in formats:
+        mysql_options = {
+            "host": args.mysql_host,
+            "port": args.mysql_port,
+            "user": args.mysql_user,
+            "password": args.mysql_password,
+            "database": args.mysql_database,
+            "table": args.mysql_table,
+            "create_database": not args.mysql_no_create_db,
+        }
+
+    pipeline: Optional[Pipeline] = None
+    if not args.dry_run:
+        pipeline = Pipeline(
+            args.out or site.output,
+            formats,
+            site.field_names,
+            site.unique_by,
+            logger=logger,
+            site_key=site.key,
+            mysql=mysql_options,
+        )
+
+    # 失败清单：列表页 / 详情页失败都记下来，之后可用 `retry` 补跑
+    failure_store: Optional[FailureStore] = None
+    if not args.dry_run:
+        failure_store = FailureStore(
+            failure_path(args.out or site.output), site=site.key, logger=logger
+        )
+
+    def on_page_error(
+        stage: str, url: str, reason: str, item: Optional[Dict[str, Any]] = None
+    ) -> None:
+        if failure_store is not None:
+            failure_store.record(stage, url, reason, item=item)
+
+    accepted = 0
+
+    def on_item(item: Dict[str, Any]) -> bool:
+        nonlocal accepted
+
+        # 达到 limit 时在"处理下一条之前"抛出，保证统计数字准确
+        if args.limit is not None and accepted >= args.limit:
+            raise StopCrawl()
+
+        ok = True if pipeline is None else pipeline.add(item)
+        if ok:
+            accepted += 1
+            if accepted <= 3 or accepted % 20 == 0:
+                logger.info("第 %d 条：%s", accepted, _preview(item))
+        return ok
+
+    pending_failures = 0
+    spider: Optional[Spider] = None
+    state, fallback_states = _prepare_run_state(site, args, logger)
+    try:
+        with Fetcher(
+            site,
+            respect_robots=False if args.no_robots else None,
+            user_agent=args.user_agent,
+            user_agents=args.ua_pool,
+            proxies=args.proxy_pool,
+            storage_state=state,
+            fallback_states=fallback_states,
+            use_cache=not args.no_cache,
+            cache_path=cache_path_for(args.out or site.output),
+        ) as fetcher:
+            spider = Spider(
+                site, fetcher, on_item, logger,
+                keyword=keyword, variables=variables, max_items=args.limit,
+                should_skip=pipeline.contains if pipeline is not None else None,
+                on_page_error=on_page_error,
+                concurrency=concurrency,
+            )
+            stats = spider.run()
+            cache_hits = fetcher.cache_hits
+            risk = fetcher.risk_summary()
+            if failure_store is not None:
+                pending_failures = failure_store.count_pending()
+    finally:
+        if failure_store is not None:
+            failure_store.close()
+        if pipeline is not None:
+            pipeline.close()
+
+    # 变更检测：有一页失败时数据不完整，不拿它当基线，避免误报
+    change = None
+    if spider is not None and stats.errors == 0 and spider.snapshot:
+        change = compare_and_save(
+            args.out or site.output,
+            spider.snapshot,
+            site_key=site.key,
+            field_names=site.field_names,
+            save=not args.dry_run,
+        )
+        stats.added = change.added
+        stats.changed = change.changed
+
+    _print_summary(
+        site, stats, pipeline, args,
+        cache_hits=cache_hits, risk=risk, pending_failures=pending_failures,
+        change=change,
+    )
+    if args.webhook and should_alert(args.alert_on, stats):
+        outputs = [str(path) for path in pipeline.paths] if pipeline else []
+        try:
+            note = ""
+            if change is not None and not change.baseline and change.has_change:
+                detail = diff_lines(change, limit=2)
+                if detail:
+                    note = "变更明细：\n" + "\n".join(detail)
+            send_alert(
+                args.webhook, f"{site.key}（{site.name}）", stats, outputs, note=note
+            )
+        except AlertError as exc:
+            logger.warning("告警未发送：%s", exc)
+    # Non-zero when nothing was written and at least one page-level error occurred
+    if stats.items == 0 and stats.errors > 0:
+        return 1
+    return 0
+
+
+def _cmd_retry(site: SiteConfig, args: argparse.Namespace) -> int:
+    """补跑失败清单里的详情页与列表页，并按唯一键回写已有输出。"""
+    if not site.unique_by:
+        print(
+            "站点没有配置 unique_by，补跑后无法安全回写；请先在 sites.yaml 里配置",
+            file=sys.stderr,
+        )
+        return 2
+    if args.delay is not None:
+        if args.delay < 0:
+            print("--delay 不能为负数", file=sys.stderr)
+            return 2
+        site.delay = args.delay
+
+    out = args.out or site.output
+    path = failure_path(out)
+    print(f"失败清单：{path}")
+
+    store = FailureStore(path, site=site.key, logger=logger)
+    try:
+        pending = store.count_pending()
+        detail_pending = len(store.pending("detail"))
+        list_pending = len(store.pending("list"))
+        print(
+            f"待重跑  ：{detail_pending} 条详情页 + {list_pending} 条列表页"
+            f"（清单共 {pending} 条）"
+        )
+        if pending == 0:
+            return 0
+        state, fallback_states = _prepare_run_state(site, args, logger)
+        with Fetcher(
+            site,
+            respect_robots=False if args.no_robots else None,
+            user_agent=args.user_agent,
+            storage_state=state,
+            fallback_states=fallback_states,
+        ) as fetcher:
+            result = retry_all_failures(
+                site, fetcher, store, limit=args.limit, logger_=logger
+            )
+    finally:
+        store.close()
+
+    mysql_options = None
+    if getattr(args, "mysql", False):
+        mysql_options = {
+            "host": args.mysql_host,
+            "port": args.mysql_port,
+            "user": args.mysql_user,
+            "password": args.mysql_password,
+            "database": args.mysql_database,
+            "table": args.mysql_table,
+            "create_database": not args.mysql_no_create_db,
+        }
+
+    files = merge_outputs(
+        out,
+        site.field_names,
+        site.unique_by,
+        result.updates,
+        site_key=site.key,
+        logger_=logger,
+        mysql=mysql_options,
+    )
+    files += merge_outputs(
+        out,
+        site.field_names,
+        site.unique_by,
+        result.new_updates,
+        site_key=site.key,
+        only_new=True,
+        logger_=logger,
+        mysql=mysql_options,
+    )
+
+    print()
+    print("=" * 68)
+    print(f"尝试补跑 : {result.attempted}")
+    print(f"成功补全 : {result.ok}")
+    print(f"新增条目 : {len(result.new_updates)}")
+    print(f"仍然失败 : {result.failed}")
+    print(f"剩余待跑 : {result.remaining}")
+    if files:
+        print("更新文件 :")
+        for item in files:
+            print(f"  - {item}")
+    print("=" * 68)
+    return 0 if result.remaining == 0 else 1
+
+
+def _print_summary(
+    site: SiteConfig,
+    stats: Any,
+    pipeline: Optional[Pipeline],
+    args: argparse.Namespace,
+    cache_hits: int = 0,
+    risk: Optional[dict] = None,
+    pending_failures: int = 0,
+    change: Optional[Any] = None,
+) -> None:
+    print()
+    print("=" * 68)
+    print(f"站点         : {site.describe()}")
+    print(f"列表页       : {stats.pages}")
+    print(f"写入条目     : {stats.items}" + ("（dry-run，未写文件）" if args.dry_run else ""))
+    print(f"重复跳过     : {stats.duplicates}")
+    print(f"详情页       : {stats.detail_pages}")
+    concurrency = int(getattr(args, "concurrency", 0) or 0)
+    if concurrency > 1:
+        print(f"详情并发     : {concurrency}（列表页仍顺序翻页）")
+    print(f"失败次数     : {stats.errors}")
+    print(f"耗时         : {stats.elapsed:.1f}s")
+    if stats.skipped_details:
+        print(
+            f"跳过详情     : {stats.skipped_details} 条"
+            "（唯一键已存在，未重复请求）"
+        )
+    if cache_hits:
+        print(f"缓存命中     : {cache_hits} 页（304，未重新下载正文）")
+    if risk:
+        print(
+            f"风控         : {risk['hits']} 次"
+            f"（刷新 Cookie {risk['refreshes']} 次）"
+            + (f"；最近：{risk['last']}" if risk.get("last") else "")
+        )
+    if pending_failures:
+        name = "WebCrawler.exe --cli" if getattr(sys, "frozen", False) else "python -m crawler"
+        print(
+            f"失败清单     : {pending_failures} 条待重跑"
+            f"（{name} retry {site.key}）"
+        )
+    if change is not None:
+        if change.baseline:
+            print("变更         : 已建立快照基线（下次运行开始比较）")
+        else:
+            print(f"变更         : 新增 {change.added} / 变化 {change.changed}")
+            for line in diff_lines(change, limit=3):
+                print(f"  · {line}")
+    if pipeline is not None:
+        quality_line = format_quality_line(pipeline.quality)
+        if quality_line:
+            print(quality_line)
+        quality_path = pipeline.quality_report_path()
+        if quality_path is not None:
+            print(f"质量报告     : {quality_path}")
+
+    if pipeline is not None:
+        target = pipeline.mysql_target()
+        if target:
+            print(f"输出库       : MySQL {target}")
+        if pipeline.paths:
+            print("输出文件     :")
+            for path in pipeline.paths:
+                size = path.stat().st_size if path.exists() else 0
+                print(f"  - {path}（{size:,} 字节）")
+        total = pipeline.total()
+        if total is not None:
+            print(f"库内累计     : {total} 条（跨次去重后）")
+    print("=" * 68)
+
+
+def _preview(item: Dict[str, Any], width: int = 100) -> str:
+    """日志里的单行预览，太长就截断，避免刷屏。"""
+    text = json.dumps(item, ensure_ascii=False)
+    return text if len(text) <= width else text[:width] + "…"
