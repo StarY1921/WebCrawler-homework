@@ -390,6 +390,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--check-system", action="store_true",
         help="同时核对 Windows 计划任务是否存在（会调一次 PowerShell）",
     )
+    tasks.add_argument("--webhook", help="有异常任务时发一条告警到这个地址")
+    tasks.add_argument(
+        "--alert-on", default="any",
+        choices=("any", "fail", "stale", "missing", "never"),
+        help="告警条件：any=任一异常（默认），fail=失败或任务缺失，"
+        "stale=超期未运行，missing=计划任务不存在，never=不发",
+    )
     tasks.add_argument("-c", "--config", **_COMMON_AFTER)
     tasks.add_argument("-v", "--verbose", action="store_true", default=argparse.SUPPRESS)
 
@@ -519,17 +526,23 @@ def _pad(text: str, width: int) -> str:
 
 
 def _cmd_tasks(args: argparse.Namespace) -> int:
-    """定时任务健康：配置 + 运行历史，可选核对系统计划任务。"""
+    """定时任务健康：配置 + 运行历史，可选核对系统任务与发告警。"""
+    from .alerts import AlertError, send_text_alert
     from .scheduler import list_task_names
     from .task_health import (
+        build_task_alert,
         format_task_table,
         load_scheduled_tasks,
+        should_alert_tasks,
         task_health,
     )
 
     base_dir = state_base_dir(Path(str(args.config)))
     tasks = load_scheduled_tasks(base_dir)
-    registered = list_task_names() if getattr(args, "check_system", False) else None
+    webhook = str(getattr(args, "webhook", "") or "").strip()
+    registered = list_task_names() if (
+        getattr(args, "check_system", False) or webhook
+    ) else None
     rows = task_health(base_dir, tasks=tasks, registered=registered)
     if getattr(args, "json", False):
         print(
@@ -539,12 +552,26 @@ def _cmd_tasks(args: argparse.Namespace) -> int:
                 indent=2,
             )
         )
+    else:
+        print(format_task_table(rows))
+        print()
+        print(f"运行历史：{base_dir / 'data' / 'run-history.jsonl'}")
+        if registered is None:
+            print("提示：加 --check-system 可核对 Windows 计划任务是否还在。")
+    if not webhook:
         return 0
-    print(format_task_table(rows))
-    print()
-    print(f"运行历史：{base_dir / 'data' / 'run-history.jsonl'}")
-    if registered is None:
-        print("提示：加 --check-system 可核对 Windows 计划任务是否还在。")
+    mode = str(getattr(args, "alert_on", "any") or "any")
+    if not should_alert_tasks(rows, mode):
+        print("任务健康正常，未发送告警。")
+        return 0
+    try:
+        send_text_alert(
+            webhook, "网页爬虫 · 任务健康巡检", build_task_alert(rows)
+        )
+    except AlertError as exc:
+        print(f"告警发送失败：{exc}", file=sys.stderr)
+        return 1
+    print("已发送任务健康告警。")
     return 0
 
 

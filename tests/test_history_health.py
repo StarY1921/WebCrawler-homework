@@ -11,10 +11,14 @@ from crawler.history import (
     last_by_task,
     read_history,
     record_run,
+    summarize_history,
 )
 from crawler.task_health import (
+    abnormal_rows,
+    build_task_alert,
     format_task_table,
     load_scheduled_tasks,
+    should_alert_tasks,
     task_health,
 )
 
@@ -61,6 +65,35 @@ class HistoryTest(unittest.TestCase):
         rows = read_history(self.root, limit=0)
         self.assertLessEqual(len(rows), 650)
         self.assertEqual(rows[0]["site"], "s699")
+
+    def test_summarize_history(self):
+        record_run(self.root, kind="run", site="a", ok=True, items=3)
+        record_run(self.root, kind="run", site="b", ok=False, errors=2, items=0)
+        summary = summarize_history(self.root, days=7)
+        self.assertEqual(summary["runs"], 2)
+        self.assertEqual(summary["items"], 3)
+        self.assertEqual(summary["errors"], 2)
+        self.assertEqual(summary["failed"], 1)
+        self.assertEqual(len(summary["by_day"]), 1)
+        self.assertEqual(summary["by_day"][0]["runs"], 2)
+
+    def test_summarize_history_cutoff_and_site(self):
+        record_run(self.root, kind="run", site="a", ok=True, items=4)
+        record_run(self.root, kind="run", site="b", ok=True, items=5)
+        path = history_path(self.root)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(
+                json.dumps(
+                    {"at": "2020-01-01 00:00:00", "site": "a", "ok": True, "items": 99}
+                )
+                + "\n"
+            )
+        summary = summarize_history(self.root, days=7)
+        self.assertEqual(summary["runs"], 2)
+        self.assertEqual(summary["items"], 9)
+        filtered = summarize_history(self.root, days=7, site="a")
+        self.assertEqual(filtered["runs"], 1)
+        self.assertEqual(filtered["items"], 4)
 
 
 def _task(name="日报", site="demo", **extra):
@@ -136,6 +169,56 @@ class TaskHealthTest(unittest.TestCase):
         text = format_task_table(task_health(self.root))
         self.assertIn("日报", text)
         self.assertIn("未运行", text)
+
+
+class TaskAlertTest(unittest.TestCase):
+    def _rows(self, *statuses):
+        return [
+            {
+                "name": f"任务{i}",
+                "site": "demo",
+                "status": status,
+                "status_label": status,
+                "last": {"at": "2026-11-19 00:00:00", "items": 0}
+                if status != "never"
+                else None,
+            }
+            for i, status in enumerate(statuses)
+        ]
+
+    def test_abnormal_rows(self):
+        rows = self._rows("ok", "never", "warn", "fail", "stale", "missing")
+        self.assertEqual(
+            [row["status"] for row in abnormal_rows(rows)],
+            ["warn", "fail", "stale", "missing"],
+        )
+
+    def test_should_alert_tasks_modes(self):
+        healthy = self._rows("ok", "never")
+        broken = self._rows("fail")
+        stale = self._rows("stale")
+        missing = self._rows("missing")
+        self.assertFalse(should_alert_tasks(healthy, "any"))
+        self.assertTrue(should_alert_tasks(broken, "any"))
+        self.assertTrue(should_alert_tasks(stale, "any"))
+        self.assertFalse(should_alert_tasks(stale, "fail"))
+        self.assertTrue(should_alert_tasks(stale, "stale"))
+        self.assertFalse(should_alert_tasks(broken, "missing"))
+        self.assertTrue(should_alert_tasks(missing, "missing"))
+        self.assertFalse(should_alert_tasks(broken, "never"))
+
+    def test_build_task_alert_text(self):
+        rows = self._rows("ok", "fail", "stale")
+        text = build_task_alert(rows)
+        self.assertIn("3 个任务，2 个需要留意", text)
+        self.assertIn("任务1", text)
+        self.assertIn("任务2", text)
+        self.assertNotIn("任务0", text)
+
+    def test_build_task_alert_limit(self):
+        rows = self._rows(*(["fail"] * 5))
+        text = build_task_alert(rows, limit=2)
+        self.assertIn("另有 3 个异常任务", text)
 
 
 if __name__ == "__main__":

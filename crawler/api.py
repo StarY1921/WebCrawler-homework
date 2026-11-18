@@ -417,6 +417,107 @@ def _now() -> str:
     return time.strftime("%Y-%m-%d %H:%M:%S")
 
 
+DASHBOARD_HTML = """<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<title>WebCrawler 监控</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; background: #0b0d09; color: #e9eadf;
+         font: 14px/1.6 "Microsoft YaHei UI", "Segoe UI", sans-serif; }
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 28px 20px 48px; }
+  h1 { font-size: 22px; margin: 0 0 4px; letter-spacing: .04em; }
+  .sub { color: #8b8f7f; font-size: 12px; margin-bottom: 22px; }
+  .cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px;
+           margin-bottom: 22px; }
+  .card { background: #171913; border: 1px solid #33362c; border-radius: 10px;
+          padding: 14px 16px; }
+  .card .k { color: #8b8f7f; font-size: 12px; }
+  .card .v { font-size: 26px; font-weight: 700; margin-top: 2px; }
+  h2 { font-size: 14px; letter-spacing: .08em; color: #8b8f7f;
+       margin: 26px 0 10px; font-weight: 600; }
+  table { width: 100%; border-collapse: collapse; background: #12140f;
+          border: 1px solid #33362c; border-radius: 10px; overflow: hidden; }
+  th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid #22241e;
+           font-size: 13px; }
+  th { color: #8b8f7f; font-weight: 500; background: #171913; }
+  tr:last-child td { border-bottom: 0; }
+  .ok { color: #9fe870; } .warn { color: #e8c46a; } .bad { color: #f08080; }
+  .muted { color: #8b8f7f; }
+  .empty { padding: 18px; color: #8b8f7f; }
+</style></head><body><div class="wrap">
+<h1>WebCrawler 监控</h1>
+<div class="sub" id="meta">加载中…</div>
+<div class="cards">
+  <div class="card"><div class="k">版本</div><div class="v" id="version">—</div></div>
+  <div class="card"><div class="k">运行中任务</div><div class="v" id="running">—</div></div>
+  <div class="card"><div class="k">定时任务</div><div class="v" id="task-count">—</div></div>
+  <div class="card"><div class="k">需要留意</div><div class="v bad" id="abnormal">—</div></div>
+</div>
+<h2>定时任务健康</h2>
+<table><thead><tr><th>任务</th><th>类型</th><th>计划</th>
+<th>上次运行</th><th>条数</th><th>状态</th></tr></thead>
+<tbody id="tasks"><tr><td colspan="6" class="empty">加载中…</td></tr></tbody></table>
+<h2>最近运行</h2>
+<table><thead><tr><th>时间</th><th>来源</th><th>站点</th>
+<th>条数</th><th>失败</th><th>耗时</th></tr></thead>
+<tbody id="runs"><tr><td colspan="6" class="empty">加载中…</td></tr></tbody></table>
+</div>
+<script>
+const TOKEN = "__TOKEN__";
+const SOURCE = {cli: "命令行", gui: "界面", scheduled: "计划任务", api: "API"};
+const COLOR = {ok: "ok", warn: "warn", stale: "warn", fail: "bad",
+               missing: "bad", never: "muted"};
+function esc(v) { return String(v == null ? "" : v).replace(/[&<>"]/g,
+  c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c])); }
+async function get(path) {
+  const resp = await fetch(path, {headers: {Authorization: "Bearer " + TOKEN}});
+  if (!resp.ok) throw new Error("HTTP " + resp.status);
+  return resp.json();
+}
+async function refresh() {
+  try {
+    const [health, tasks, runs] = await Promise.all([
+      get("/health"), get("/tasks"), get("/history?limit=30")]);
+    document.getElementById("version").textContent = health.version || "—";
+    document.getElementById("running").textContent = health.running_jobs ?? "—";
+    const rows = tasks.tasks || [];
+    document.getElementById("task-count").textContent = rows.length;
+    const bad = rows.filter(t => ["fail","warn","stale","missing"].includes(t.status));
+    document.getElementById("abnormal").textContent = bad.length;
+    document.getElementById("meta").textContent =
+      "已连接 " + location.origin + " · " + new Date().toLocaleString() +
+      " · 每 30 秒自动刷新";
+    const taskBody = document.getElementById("tasks");
+    taskBody.innerHTML = rows.length ? rows.map(t => {
+      const last = t.last || {};
+      return "<tr><td>" + esc(t.name) + "</td><td>" + esc(t.kind_label) +
+        "</td><td>" + esc(t.schedule) + "</td><td>" + esc(last.at || "—") +
+        "</td><td>" + esc(last.items ?? "—") + "</td><td class=\\"" +
+        (COLOR[t.status] || "muted") + "\\">" + esc(t.status_label) + "</td></tr>";
+    }).join("") : '<tr><td colspan="6" class="empty">还没有定时任务</td></tr>';
+    const runBody = document.getElementById("runs");
+    const list = runs.runs || [];
+    runBody.innerHTML = list.length ? list.map(r =>
+      "<tr><td>" + esc(r.at) + "</td><td>" + esc(SOURCE[r.source] || r.source) +
+      "</td><td>" + esc(r.site) + "</td><td>" + esc(r.items) +
+      "</td><td>" + ((r.errors > 0 || !r.ok) ? '<span class="bad">' + esc(r.errors) + "</span>" : "0") +
+      "</td><td>" + esc(r.elapsed) + "s</td></tr>"
+    ).join("") : '<tr><td colspan="6" class="empty">还没有运行记录</td></tr>';
+  } catch (err) {
+    document.getElementById("meta").textContent = "刷新失败：" + err.message;
+  }
+}
+refresh();
+setInterval(refresh, 30000);
+</script></body></html>
+"""
+
+
+def dashboard_html(token: str) -> str:
+    """只读监控页：浏览器里打开 /dashboard?token=...，数据仍走接口取。"""
+    return DASHBOARD_HTML.replace("__TOKEN__", str(token))
+
+
 def _handler(app: ApiServer) -> type:
     """每个请求检查令牌，然后把路径分发给 ApiServer 的方法。"""
 
@@ -445,12 +546,26 @@ def _handler(app: ApiServer) -> type:
             self._reply({"ok": False, "error": message}, status=status)
 
         def do_GET(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler 约定
-            if not self._authorized():
-                self._error("缺少或错误的 Bearer 令牌", 401)
-                return
             parsed = urllib.parse.urlparse(self.path)
             path = parsed.path.rstrip("/") or "/"
             query = urllib.parse.parse_qs(parsed.query)
+            # 监控页给浏览器直接打开：导航请求带不了 Authorization 头，
+            # 所以只对这一条路径接受 ?token=，且照常比对令牌。
+            if path in ("/", "/dashboard"):
+                token = (query.get("token") or [""])[0]
+                if not token or not secrets.compare_digest(token, app.token):
+                    self._error("打开 /dashboard?token=<令牌> 查看监控页", 401)
+                    return
+                body = dashboard_html(app.token).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if not self._authorized():
+                self._error("缺少或错误的 Bearer 令牌", 401)
+                return
             try:
                 if path == "/health":
                     self._reply(app.health())

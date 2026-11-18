@@ -1,8 +1,8 @@
 # 配置化网页爬虫
 
-[![Version](https://img.shields.io/badge/version-1.32.0-D9F24B)](https://github.com/StarY1921/WebCrawler-homework)
+[![Version](https://img.shields.io/badge/version-1.33.0-D9F24B)](https://github.com/StarY1921/WebCrawler-homework)
 [![Python](https://img.shields.io/badge/python-3.9%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![Tests](https://img.shields.io/badge/tests-557%20passed-brightgreen)](tests)
+[![Tests](https://img.shields.io/badge/tests-571%20passed-brightgreen)](tests)
 [![Platform](https://img.shields.io/badge/platform-Windows-0078D4?logo=windows)](https://www.microsoft.com/windows)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -27,8 +27,9 @@
 - 选择器自愈：字段可配置 `alternates` 备用选择器，主选择器失效时自动回退，不用等站点改版后手工修
 - 页面动作：`render: true` 的站点可以加 `actions` / `detail_actions`，渲染后先点「加载更多」、滚到底、往搜索框里填字、按 Enter，再取 HTML。写法是一行一条：`click "#more" x3 wait 1.2` / `scroll bottom` / `type "#kw" 猫` / `press Enter` / `wait 1`；找不到元素只记警告、不中断整页，界面站点编辑器的「页面动作」和「详情页动作」两个输入框与 YAML 等价
 - 登录接管：自动登录遇到验证码 / 短信 / 扫码时，账号窗口点「人工接管」（或 `accounts login <站点> <账号> --takeover`）打开可见浏览器，由本人完成后把这份账号的 Cookie 加密存下来；不识别、不绕过验证码
-- 运行历史与任务健康：每轮写一条 `data/run-history.jsonl`；`tasks` 命令或界面「定时任务 → 任务健康」看上次运行、条数、失败与超期，可核对 Windows 计划任务是否还在
-- 本地 API：`crawler api` 启动只监听 127.0.0.1 的 HTTP 服务（Bearer 令牌），可查站点 / 任务 / 历史、提交抓取任务并回读任务状态；界面设置里可一键启停与复制令牌
+- 运行历史与任务健康：每轮写一条 `data/run-history.jsonl`；`tasks` 命令或界面「定时任务 → 任务健康」看上次运行、条数、失败与超期，可核对 Windows 计划任务是否还在；`tasks --webhook` 可在有异常时发告警，适合每日巡检
+- 运行历史窗口：「最近运行 → 全部」看命令行 / 界面 / 计划任务 / API 的每一轮，卡片上另有一行近 7 天轮数、条数与失败汇总
+- 本地 API：`crawler api` 启动只监听 127.0.0.1 的 HTTP 服务（Bearer 令牌），可查站点 / 任务 / 历史、提交抓取任务并回读任务状态；`/dashboard?token=` 是只读监控页，界面设置里可一键启停与复制令牌
 - 变更历史：除最近一轮的 `.changes.json`，每轮追加一条 `.changes.history.jsonl`（最近 100 轮），界面「变更」窗口左侧时间线可逐轮回看
 - 配置导入导出：`config export/import` 把 `defaults + sites` 导出成单个 YAML，导入前完整校验，坏配置不落盘；界面「设置 → 站点配置迁移」同款入口
 - 字段质量报告：每轮写 `<输出前缀>.quality.json`（各字段填充率），命令行摘要同时给出最低的三个字段
@@ -52,7 +53,7 @@
 - 账号密码自动登录：配置 `login` 选择器后，无验证码的普通表单会自动填表并保存登录态；验证码 / 2FA 一律停下交给人，不破解；需要时可用「人工接管」在可见浏览器里完成后保存
 - 账号文件与登录态都用 Windows DPAPI 加密，密码不回显、不进日志；支持 Cookie 头、storage_state、CSV / JSON 批量导入
 - 界面：保留石墨酸柠 / 冷钢灰配色，卡片改为圆角面板、按钮改为胶囊形，中文用微软雅黑、数字用 Segoe UI，整体更接近网页仪表盘
-- 附带 557 个离线测试，不联网也能验证整条链路
+- 附带 571 个离线测试，不联网也能验证整条链路
 
 ## 目录结构
 
@@ -288,7 +289,7 @@ python -m crawler --version
 | `cookies` | 查看登录态里的全部 Cookie：默认打码；`--show-values` 显示明文，`--json` 输出结构化结果 |
 | `accounts` | 账号库：`list` / `import` / `use` / `remove` / `login`；支持 Cookie、storage_state、账号密码与 CSV/JSON 批量导入 |
 | `accounts login --takeover` | 自动登录遇到验证码 / 2FA 时打开可见浏览器，由你完成后把登录态存进该账号 |
-| `tasks` | 定时任务健康：上次运行、条数、失败与超期；`--check-system` 核对系统任务、`--json` 输出 |
+| `tasks` | 定时任务健康：上次运行、条数、失败与超期；`--check-system` 核对系统任务、`--json` 输出、`--webhook` 发告警 |
 | `api` | 启动本地 HTTP API（默认 `127.0.0.1:8799`）；`--port` / `--print-token`，见「本地 API」 |
 | `config` | 站点配置迁移：`config export <文件>` / `config import <文件> [--keep-existing\|--replace]` |
 | `--account NAME` | 指定账号，可重复；第一个是主账号，其余按顺序保底 |
@@ -566,15 +567,23 @@ Webhook 支持飞书机器人、企业微信机器人和自定义 JSON 端点。
 WebCrawler.exe --cli tasks                  # 任务健康表：上次运行 / 条数 / 状态
 WebCrawler.exe --cli tasks --check-system   # 顺带核对 Windows 计划任务是否还在
 WebCrawler.exe --cli tasks --json
+WebCrawler.exe --cli tasks --webhook "https://open.feishu.cn/..." --alert-on any
 ```
 
 状态含义：正常 / 有错误（跑完但有条目失败）/ 上次失败 / 未运行 /
 超期未运行（超过计划间隔 2.5 倍）/ 计划任务不存在（配置还在、系统任务被删了）。
+`--alert-on` 可选 `any`（任一异常，默认）/ `fail`（失败或任务缺失）/
+`stale`（超期）/ `missing`（计划任务不存在）/ `never`；只有命中条件才发消息，
+适合把 `tasks --webhook ... --check-system` 放进计划任务做每日巡检。
 界面里从「定时任务 → 任务健康」打开同一张表，会额外核对系统任务是否存在。
 
 变更历史也不再只有最近一轮：每轮比较写一行
 `<输出前缀>.changes.history.jsonl`（保留最近 100 轮），界面「最近运行 → 变更」
 左侧时间线可以逐轮回看新增与字段差异。
+
+运行历史窗口在「最近运行 → 全部」：命令行、界面、计划任务和 API 触发的每一轮
+都在里面（时间、来源、类型、站点、条数、失败、耗时），并给出近 7 天汇总；
+「最近运行」卡片上也会显示一行近 7 天轮数 / 条数 / 失败。
 
 ## 本地 API
 
@@ -593,6 +602,7 @@ WebCrawler.exe --cli api --print-token      # 只看地址和令牌
 
 | 端点 | 作用 |
 |---|---|
+| `GET /dashboard?token=…` | 只读监控页：版本、运行中任务、任务健康表、最近运行，30 秒自动刷新 |
 | `GET /health` | 版本、运行时长、正在跑的任务数 |
 | `GET /sites` | 站点列表（key / 名称 / 起始地址 / 页数） |
 | `GET /tasks` | 定时任务健康；`?check=1` 顺带核对系统任务 |
@@ -609,6 +619,12 @@ curl -H "Authorization: Bearer <令牌>" -H "Content-Type: application/json" \
 抓取在子进程里跑，参数与命令行一致，API 进程不会因为一次抓取崩掉；
 任务记录写到 `data/api-jobs.json`，重启后还能看到最近 50 个。
 默认不要改成 `0.0.0.0`：那会把抓取能力暴露给同网络的设备，令牌也可能被嗅探。
+
+浏览器里可以直接打开只读监控页（页面用同一个令牌取数据，不提供任何写操作）：
+
+```text
+http://127.0.0.1:8799/dashboard?token=<data/api-token.txt 里的令牌>
+```
 
 ## 配置导入导出
 

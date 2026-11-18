@@ -117,6 +117,41 @@ def _payload_for(url: str, message: str, site_name: str, stats: Any,
     }
 
 
+def _text_payload_for(url: str, text: str) -> dict:
+    """纯文本告警：飞书 / 企业微信走各自的 text 结构，其余端点直接给 text。"""
+    host = _safe_host(url).lower()
+    if "feishu" in host or "larksuite" in host:
+        return {"msg_type": "text", "content": {"text": text}}
+    if "qyapi.weixin.qq.com" in host or "wecom" in host:
+        return {"msgtype": "text", "text": {"content": text}}
+    return {"text": text}
+
+
+def send_text_alert(
+    webhook: str,
+    title: str,
+    body: str,
+    *,
+    timeout: float = 10.0,
+) -> None:
+    """发一条纯文本告警（任务健康巡检用）；失败抛 AlertError，不记 Webhook 密钥。"""
+    url = str(webhook or "").strip()
+    if not url:
+        raise AlertError("没有配置 Webhook 地址")
+    message = f"{title}\n{body}".strip()
+    payload = _text_payload_for(url, message)
+    try:
+        resp = requests.post(url, json=payload, timeout=timeout)
+    except requests.exceptions.Timeout as exc:
+        raise AlertError(f"告警超时（{timeout:.0f} 秒，{_safe_host(url)}）") from exc
+    except requests.exceptions.RequestException as exc:
+        raise AlertError(f"告警网络错误（{_safe_host(url)}）") from exc
+    if resp.status_code >= 400:
+        detail = (resp.text or "").strip()[:160]
+        raise AlertError(f"告警发送失败（HTTP {resp.status_code}）：{detail}")
+    logger.info("告警已发送：%s", _safe_host(url))
+
+
 def send_alert(
     webhook: str,
     site_name: str,

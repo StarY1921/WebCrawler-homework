@@ -42,6 +42,10 @@ STALE_FACTOR = 2.5
 MIN_STALE_SECONDS = 6 * 3600.0
 MAX_TASKS = 20
 
+# 任务健康告警：any=任一异常，fail=失败/缺失，stale=超期，never=只在“计划任务不存在”时
+TASK_ALERT_MODES = ("any", "fail", "stale", "missing", "never")
+ABNORMAL_STATUSES = ("fail", "warn", "stale", "missing")
+
 
 def settings_path(base_dir: str | Path) -> Path:
     return Path(base_dir) / "settings.json"
@@ -183,6 +187,42 @@ def _public_record(record: Dict[str, Any]) -> Dict[str, Any]:
         "source": str(record.get("source", "") or ""),
         "kind": str(record.get("kind", "") or ""),
     }
+
+
+def abnormal_rows(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """需要留意的任务：失败 / 有错误 / 超期 / 计划任务缺失。"""
+    return [row for row in rows if row.get("status") in ABNORMAL_STATUSES]
+
+
+def should_alert_tasks(rows: Sequence[Dict[str, Any]], mode: str = "any") -> bool:
+    """按告警条件判断要不要发通知；``never`` 永远不发。"""
+    name = str(mode or "any").strip().lower()
+    if name == "never":
+        return False
+    if name == "fail":
+        return any(row.get("status") in ("fail", "missing") for row in rows)
+    if name == "stale":
+        return any(row.get("status") == "stale" for row in rows)
+    if name == "missing":
+        return any(row.get("status") == "missing" for row in rows)
+    return bool(abnormal_rows(rows))
+
+
+def build_task_alert(rows: Sequence[Dict[str, Any]], limit: int = 10) -> str:
+    """任务健康告警正文：先给总数，再列最多 limit 条异常明细。"""
+    bad = abnormal_rows(rows)
+    lines = [f"任务健康：{len(rows)} 个任务，{len(bad)} 个需要留意"]
+    for row in bad[:limit]:
+        last = row.get("last") or {}
+        when = str(last.get("at") or "未运行")
+        detail = f"{row.get('name')}（{row.get('site')}）· {row.get('status_label')}"
+        detail += f" · 上次 {when}"
+        if last:
+            detail += f" · {last.get('items', 0)} 条"
+        lines.append(detail)
+    if len(bad) > limit:
+        lines.append(f"……另有 {len(bad) - limit} 个异常任务")
+    return "\n".join(lines)
 
 
 def format_task_table(rows: Sequence[Dict[str, Any]]) -> str:

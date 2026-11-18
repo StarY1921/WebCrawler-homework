@@ -184,6 +184,33 @@ class ApiHttpTest(ApiTestBase):
         status, _payload = self.request(server, "GET", "/nope")
         self.assertEqual(status, 404)
 
+    def test_dashboard_requires_token_query(self):
+        server = self.start_server()
+
+        def raw(path):
+            try:
+                with urllib.request.urlopen(server.url + path, timeout=10) as resp:
+                    return resp.status, resp.read().decode("utf-8")
+            except urllib.error.HTTPError as exc:
+                return exc.code, exc.read().decode("utf-8")
+
+        status, body = raw(f"/dashboard?token={TOKEN}")
+        self.assertEqual(status, 200)
+        self.assertIn("WebCrawler 监控", body)
+        self.assertEqual(raw("/dashboard")[0], 401)
+        self.assertEqual(raw("/dashboard?token=wrong")[0], 401)
+
+
+class DashboardHtmlTest(unittest.TestCase):
+    def test_dashboard_contains_token_and_sections(self):
+        from crawler.api import dashboard_html
+
+        html = dashboard_html("abc123")
+        self.assertIn("WebCrawler 监控", html)
+        self.assertIn('const TOKEN = "abc123"', html)
+        self.assertIn("/tasks", html)
+        self.assertIn("/history", html)
+
 
 class ApiUnitTest(unittest.TestCase):
     def test_parse_stats(self):

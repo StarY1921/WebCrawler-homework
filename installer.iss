@@ -1,9 +1,9 @@
 ; Inno Setup 安装包脚本（可选）。
 ; 构建机安装 Inno Setup 6 后执行：ISCC.exe installer.iss
-; 产物：WebCrawler\installer\WebCrawler-setup-1.32.0.exe
+; 产物：WebCrawler\installer\WebCrawler-setup-1.33.0.exe
 
 #define MyAppName "网页爬虫"
-#define MyAppVersion "1.32.0"
+#define MyAppVersion "1.33.0"
 #define MyAppPublisher "WebCrawler"
 #define MyAppExeName "WebCrawler.exe"
 

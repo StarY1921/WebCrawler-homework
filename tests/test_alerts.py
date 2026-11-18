@@ -49,7 +49,9 @@ def _stats(items=3, errors=0, pages=1, duplicates=0, elapsed=1.5):
     )
 
 
-class AlertTest(unittest.TestCase):
+class _AlertServerTest(unittest.TestCase):
+    """公共部分：起一个本地 Webhook 端点，测试里不联网。"""
+
     @classmethod
     def setUpClass(cls):
         cls.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
@@ -66,6 +68,9 @@ class AlertTest(unittest.TestCase):
     def setUp(self):
         _Handler.posts = []
         _Handler.status = 200
+
+
+class AlertTest(_AlertServerTest):
 
     def test_should_alert_modes(self):
         self.assertTrue(should_alert("fail", _stats(errors=1)))
@@ -145,6 +150,40 @@ class AlertTest(unittest.TestCase):
     def test_empty_webhook_raises(self):
         with self.assertRaises(AlertError):
             send_alert("", "quotes", _stats())
+
+
+class TextAlertTest(_AlertServerTest):
+    """任务健康巡检用的纯文本告警：复用同一个本地 Webhook。"""
+
+    def test_send_text_alert_posts_text(self):
+        from crawler.alerts import send_text_alert
+
+        send_text_alert(self.base, "网页爬虫 · 任务健康巡检", "2 个任务需要留意")
+        self.assertEqual(len(_Handler.posts), 1)
+        payload = _Handler.posts[0]
+        self.assertIn("任务健康巡检", payload["text"])
+        self.assertIn("2 个任务需要留意", payload["text"])
+
+    def test_text_payload_feishu(self):
+        from crawler.alerts import _text_payload_for
+
+        payload = _text_payload_for(
+            "https://open.feishu.cn/open-apis/bot/v2/hook/x", "hi"
+        )
+        self.assertEqual(payload, {"msg_type": "text", "content": {"text": "hi"}})
+
+    def test_send_text_alert_http_error(self):
+        from crawler.alerts import send_text_alert
+
+        _Handler.status = 500
+        with self.assertRaises(AlertError):
+            send_text_alert(self.base, "title", "body")
+
+    def test_send_text_alert_empty_webhook(self):
+        from crawler.alerts import send_text_alert
+
+        with self.assertRaises(AlertError):
+            send_text_alert("", "title", "body")
 
 
 if __name__ == "__main__":

@@ -106,6 +106,39 @@ class CliAdminTest(unittest.TestCase):
         self.assertIn("日报", output)
         self.assertIn("运行历史", output)
 
+    def test_tasks_webhook_alerts_on_failure(self):
+        from unittest import mock
+
+        args = argparse.Namespace(config=str(self.config), out="", run_source="scheduled")
+        cli._record_history(_site(), args, kind="run", ok=False, errors=2)
+        with mock.patch("crawler.alerts.send_text_alert") as sender:
+            code, output = self._run(
+                [
+                    "tasks", "-c", str(self.config),
+                    "--webhook", "https://example.com/hook",
+                ]
+            )
+        self.assertEqual(code, 0)
+        sender.assert_called_once()
+        self.assertIn("任务健康巡检", sender.call_args.args[1])
+        self.assertIn("已发送任务健康告警", output)
+
+    def test_tasks_webhook_quiet_when_healthy(self):
+        from unittest import mock
+
+        args = argparse.Namespace(config=str(self.config), out="", run_source="scheduled")
+        cli._record_history(_site(), args, kind="run", ok=True, items=3)
+        with mock.patch("crawler.alerts.send_text_alert") as sender:
+            code, output = self._run(
+                [
+                    "tasks", "-c", str(self.config),
+                    "--webhook", "https://example.com/hook", "--alert-on", "never",
+                ]
+            )
+        self.assertEqual(code, 0)
+        sender.assert_not_called()
+        self.assertIn("未发送告警", output)
+
     def test_config_export_and_import(self):
         dest = self.root / "out" / "backup.yaml"
         code, output = self._run(["config", "export", str(dest), "-c", str(self.config)])

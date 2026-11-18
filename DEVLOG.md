@@ -17,9 +17,9 @@
 
 ## 1. 当前基线（2026-11-08）
 
-- 版本：`1.32.0`（2026-11-19）：运行历史与任务健康、本地 API、变更历史、
-  配置导入导出、waitfor / 稳定滚动、登录态过期提醒；页面动作与登录接管保持 1.31.0。
-- 下一版：`1.32.1`（修复与完善）；不兼容改动才升 `2.0.0`。
+- 版本：`1.33.0`（2026-11-19）：运行历史窗口与近 7 天汇总、任务健康 Webhook 巡检、
+  API 只读监控页；1.32.0 的运行历史 / API / 配置迁移保持不变。
+- 下一版：`1.33.1`（修复与完善）；不兼容改动才升 `2.0.0`。
 - 入口：`launcher_gui.py`（统一入口：默认图形界面，`--cli` 命令行）；成品在 `WebCrawler/`。
 - 内核：`crawler/config.py` → `fetcher.py` → `parser.py` → `spider.py` → `pipeline.py` / `storage.py` / `storage_mysql.py`；界面在 `crawler/ui/`，只调用内核 API。
 - B 站：`crawler/bilibili.py` 负责匿名 buvid 获取与风控识别，`Fetcher` 在首次请求
@@ -40,6 +40,11 @@
 - 可观测：`crawler/history.py` 写 `data/run-history.jsonl`（CLI / GUI / 计划任务 /
   API 都记）；`crawler/task_health.py` 把任务描述与最近运行拼成健康表，
   界面 `crawler/ui/health_dialog.py` 与 CLI `tasks` / API `/tasks` 共用。
+  界面运行历史窗口是 `crawler/ui/history_dialog.py`，近 7 天汇总来自
+  `history.summarize_history`。
+- 告警：`crawler/alerts.py` 除运行结果告警外，新增 `send_text_alert`（纯文本，
+  飞书 / 企业微信 / 自定义端点）；任务健康告警条件在 `task_health.should_alert_tasks`，
+  CLI `tasks --webhook --alert-on` 使用。
 - 本地 API：`crawler/api.py` 只用标准库 `ThreadingHTTPServer`，Bearer 令牌在
   `data/api-token.txt`；抓取以子进程执行，任务记录在 `data/api-jobs.json`；
   内嵌启动用 `start_embedded_api` / `stop_embedded_api`（设置面板控制）。
@@ -1310,6 +1315,40 @@
     Webhook 或托盘提醒）；
   - 变更历史把每轮差异截断到 20 条，需要全量时仍看单轮 `.changes.json`；
   - 配置导入导出不带账号，换机后账号仍需重新导入（DPAPI 不能跨用户解密）。
+
+### 2026-11-19 · 观测面板与告警闭环（1.33.0）
+
+- **目标**：负责人说「继续」，接着 1.32.0 把可观测数据接到界面上，并补上
+  无人值守时能报警的闭环。
+- **做了什么**：
+  - `history.summarize_history`：近 N 天轮数 / 条数 / 失败 / 按天分布。
+  - 界面运行结束也写 `data/run-history.jsonl`（`source=gui`），历史窗口
+    `crawler/ui/history_dialog.py` 列出全部来源；「最近运行」卡片加「全部」
+    入口和一行近 7 天汇总。
+  - 任务健康告警：`alerts.send_text_alert` + `task_health.should_alert_tasks` /
+    `build_task_alert`；CLI `tasks --webhook URL --alert-on ...` 命中才发。
+  - API 监控页：`GET /dashboard?token=` 返回内嵌 HTML，页面用 Bearer 调
+    `/health` `/tasks` `/history`，30 秒刷新；不新增写接口。
+  - 测试基础设施：`tests/__init__.py` 在每个测试结束 `gc.collect()` 并在退出前
+    销毁残留 Tk 根，修掉多线程测试里 `Tcl_AsyncDelete` 的偶发硬崩溃。
+- **关键决定**：
+  - 运行历史把 GUI 也纳入（之前只有设置里的 12 条快照），否则任务健康在
+    纯界面使用时永远是“未运行”；
+  - 任务健康告警用纯文本，不复用抓取统计的载荷格式，消息更短、更适合巡检；
+  - 监控页只接受 `?token=`，且只对 `/` 与 `/dashboard` 放开这一入口，
+    其余接口继续要求 Authorization 头；页面不提供任何修改操作。
+- **验证**：
+  - 571 个离线测试通过（新增 14 个：汇总、告警条件、文本告警、
+    `tasks --webhook`、监控页鉴权与内容）。
+  - 全量测试曾在进入多线程 fetcher 用例时因 Tk 对象跨线程析构硬崩，
+    加入按测试回收后连续两次全绿；GUI 探针验证历史窗口与近 7 天汇总。
+  - 系统体检 35 项保持通过（33/33 + 2 个外网预设 DNS 跳过）；
+    ruff 全绿，源码与打包版 `--smoke` 退出码 0。
+- **未决 / 下次入口**：
+  - 监控页只读，没有“手动触发抓取”按钮（避免把令牌带进 GET URL 的写操作）；
+  - 任务健康告警需要用户自己把 `tasks --webhook` 注册成计划任务，
+    界面里还没有“建巡检任务”的快捷入口；
+  - 近 7 天汇总是简单累加，没有按站点/来源拆分图表。
 
 ### 条目模板
 

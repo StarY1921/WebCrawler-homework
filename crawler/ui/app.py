@@ -1448,6 +1448,12 @@ class CrawlerApp(
             parts.insert(0, "⚠ 即将过期（3 天内）")
         self._login_detail_var.set(" · ".join(parts))
 
+    def _show_history(self) -> None:
+        """打开完整运行历史（含命令行 / 计划任务 / API 触发的轮次）。"""
+        from .history_dialog import HistoryDialog
+
+        HistoryDialog(self.root, self.base_dir, site=self._selected_key() or "")
+
     def _show_changes(self) -> None:
         site = self._current_site()
         if site is None:
@@ -1546,9 +1552,22 @@ class CrawlerApp(
         header_row = tk.Frame(inner, bg=CARD)
         header_row.pack(fill="x")
         section_label(header_row, "最近运行", "RUNS").pack(side="left")
+        link_button(header_row, "全部", self._show_history).pack(
+            side="right", padx=(0, 12)
+        )
         link_button(header_row, "变更", self._show_changes).pack(side="right")
+        self._history_summary_var = tk.StringVar(value="")
+        tk.Label(
+            inner,
+            textvariable=self._history_summary_var,
+            font=FONT_SMALL,
+            fg=MUTED,
+            bg=CARD,
+            anchor="w",
+        ).pack(fill="x", pady=(6, 0))
         self._recent_box = tk.Frame(inner, bg=CARD)
         self._recent_box.pack(fill="x", pady=(8, 0))
+        self._refresh_history_summary()
         self._refresh_recent()
 
     def _refresh_recent(self) -> None:

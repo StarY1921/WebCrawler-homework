@@ -74,8 +74,42 @@ class HistoryMixin:
             },
         )
         del self._history[12:]
+        # 同一轮也写进 data/run-history.jsonl，任务健康 / API / 运行历史窗口共用
+        try:
+            from ...history import record_run
+
+            record_run(
+                self.base_dir,
+                kind="run",
+                site=self._selected_key() or "",
+                ok=stats.errors == 0,
+                items=stats.items,
+                errors=stats.errors,
+                elapsed=stats.elapsed,
+                added=stats.added,
+                changed=stats.changed,
+                output=str(out_base.parent),
+                source="gui",
+                note="已停止" if stopped else "",
+            )
+        except Exception:  # noqa: BLE001 - 运行历史是附加能力
+            pass
+        self._refresh_history_summary()
         self._refresh_history()
         self._refresh_recent()
+
+    def _refresh_history_summary(self) -> None:
+        """「最近运行」卡片上的一行近 7 天汇总。"""
+        var = getattr(self, "_history_summary_var", None)
+        if var is None:
+            return
+        try:
+            from ...history import summarize_history
+            from ..history_dialog import format_recent
+
+            var.set(format_recent(summarize_history(self.base_dir, days=7)))
+        except Exception:  # noqa: BLE001 - 摘要失败不影响界面
+            var.set("运行历史读取失败")
 
     def _selected_history(self) -> Optional[dict]:
         table = getattr(self, "history_table", None)

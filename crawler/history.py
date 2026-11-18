@@ -137,6 +137,48 @@ def last_by_task(base_dir: str | Path) -> Dict[str, Dict[str, Any]]:
     return result
 
 
+def _parse_stamp(text: str) -> Optional[float]:
+    try:
+        return time.mktime(time.strptime(str(text or ""), "%Y-%m-%d %H:%M:%S"))
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def summarize_history(
+    base_dir: str | Path,
+    *,
+    days: int = 7,
+    now: Optional[float] = None,
+    site: str = "",
+) -> Dict[str, Any]:
+    """最近 N 天的运行汇总：轮数、条数、失败数，以及按天的分布。
+
+    给界面「最近运行」和仪表盘用；时间解析失败的老记录忽略。
+    """
+    cutoff = (time.time() if now is None else float(now)) - max(1, int(days)) * 86400
+    records = read_history(base_dir, limit=MAX_RECORDS, site=site)
+    kept: List[Dict[str, Any]] = []
+    by_day: Dict[str, Dict[str, Any]] = {}
+    for record in records:
+        stamp = _parse_stamp(str(record.get("at", "")))
+        if stamp is None or stamp < cutoff:
+            continue
+        kept.append(record)
+        day = time.strftime("%m-%d", time.localtime(stamp))
+        bucket = by_day.setdefault(day, {"date": day, "runs": 0, "items": 0})
+        bucket["runs"] += 1
+        bucket["items"] += int(record.get("items", 0) or 0)
+    days_sorted = sorted(by_day.values(), key=lambda item: item["date"])
+    return {
+        "days": days,
+        "runs": len(kept),
+        "items": sum(int(record.get("items", 0) or 0) for record in kept),
+        "errors": sum(int(record.get("errors", 0) or 0) for record in kept),
+        "failed": sum(1 for record in kept if not record.get("ok", False)),
+        "by_day": days_sorted,
+    }
+
+
 def _trim(path: Path) -> None:
     """超过 TRIM_AT 行时重写保留最近 MAX_RECORDS 条，避免文件无限增长。"""
     try:
