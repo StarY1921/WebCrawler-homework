@@ -17,9 +17,9 @@
 
 ## 1. 当前基线（2026-11-08）
 
-- 版本：`1.30.0`（2026-11-17）：选择器自愈（alternates）+ 变更差异窗口；
-  账号保底与界面现代化保持 1.29.0。
-- 下一版：`1.30.1`（修复与完善）；不兼容改动才升 `2.0.0`。
+- 版本：`1.31.0`（2026-11-18）：页面动作（actions / detail_actions）+ 登录人工接管；
+  选择器自愈与变更差异保持 1.30.0。
+- 下一版：`1.31.1`（修复与完善）；不兼容改动才升 `2.0.0`。
 - 入口：`launcher_gui.py`（统一入口：默认图形界面，`--cli` 命令行）；成品在 `WebCrawler/`。
 - 内核：`crawler/config.py` → `fetcher.py` → `parser.py` → `spider.py` → `pipeline.py` / `storage.py` / `storage_mysql.py`；界面在 `crawler/ui/`，只调用内核 API。
 - B 站：`crawler/bilibili.py` 负责匿名 buvid 获取与风控识别，`Fetcher` 在首次请求
@@ -28,6 +28,15 @@
 - 浏览器：`crawler/cdp.py` 直接启动系统 Edge / Chrome，用 DevTools 协议完成
   `render: true` 的 JS 渲染与点选；浏览器按需启动，`WEBCRAWLER_BROWSER` 可指定路径。
   不再安装 Playwright，也没有 `picker_deps`。
+- 页面动作：`crawler/actions.py` 解析一行式 DSL（`click` / `hover` / `type` /
+  `press` / `scroll` / `wait`，尾部 `xN` 重复与 `wait 秒` 等待）；
+  `CDPBrowser.navigate(actions=...)` 在渲染完成、取 HTML 之前执行。
+  列表页用 `actions`，详情页用 `detail_actions`（走 `Fetcher.get_detail`）。
+  找不到元素只记警告并跳过剩余重复，不中断整页；按键走 CDP `Input.dispatchKeyEvent`。
+- 登录接管：`crawler/account_login.takeover_login` 打开可见浏览器，靠
+  成功标记 / 离开登录页 / 手动「已完成」/ 取消 Event 结束，再把 Cookie 与
+  localStorage 写进该账号的 storage_state；界面 `crawler/ui/login_takeover.py`，
+  CLI 用 `accounts login --takeover`。不识别、不绕过验证码。
 - 一句话建任务：`crawler/task_intent.py` 用本地规则解析频率 / 时间 / 站点 / 关键词 / 告警，
   `crawler/ui/task_confirm.py` 负责预填确认；创建仍走 `crawler/scheduler.py`，不调用大模型。
 - 一键抓：`crawler/ui/quick_crawl.py` 负责 URL 输入、自动识别与候选选择；识别逻辑复用
@@ -1200,6 +1209,51 @@
 - **未决 / 下次入口**：
   - 新机器重建环境建议先跑 `tools/fetch_wheels.ps1`，直接 `pip install` 在本机会卡；
   - 安装包未构建：本机没装 Inno Setup 6（ISCC），需要时再装并跑 `build_exe.ps1`。
+
+### 2026-11-18 · 页面动作与登录接管（1.31.0）
+
+- **目标**：补掉两个「抓不全 / 卡住」的缺口。一是懒加载列表必须先点一下、
+  滚到底、在站内搜索框里打字才出内容；二是自动登录撞上验证码后只能整轮停下，
+  之前还得手动跑 `crawler login` 再导入 Cookie。
+- **做了什么**：
+  - 新增 `crawler/actions.py`：一行一条的动作 DSL + 映射写法，支持
+    `click` / `hover` / `type` / `press` / `scroll` / `wait`，尾部可加
+    `xN` 与 `wait 秒`；单页最多 20 条、重复最多 20 次、总预算 90 秒。
+  - `CDPBrowser.navigate(actions=...)`：渲染完成、取 HTML 之前执行动作；
+    新增 `press_key`，用 CDP `Input.dispatchKeyEvent`（`keyDown` 而不是
+    `rawKeyDown`，Enter 才能真正提交表单 / 触发表单默认行为）。
+  - `SiteConfig.actions` / `detail_actions`；列表页与详情页分开，
+    `Fetcher.get_detail` 只跑详情页动作，`Spider` 有 `get_detail` 时优先用。
+  - 配置校验：动作必须配 `render: true`；JSON 接口源、没有 `detail` 的
+    `detail_actions` 直接报错；界面编辑器填了动作自动勾上渲染。
+  - `takeover_login`：可见浏览器 + `done_event` / `cancel_event`，
+    成功判定用 `login.success`、离开登录页且多了 Cookie，或用户点「已完成」；
+    成功后走原有的 DPAPI 加密 `save_storage_state`，写进账号的目标文件。
+  - 界面新增 `crawler/ui/login_takeover.py`：账号窗口「人工接管」按钮，
+    自动登录报 `LoginNeedsHuman` 时直接询问是否接管；CLI 是
+    `accounts login <站点> <账号> --takeover`（终端按 Enter 表示完成）。
+  - 体检新增「页面动作点击加载更多」：本地服务 1 条 → 点一次变 3 条。
+- **关键决定**：
+  - 不做任意 JS 执行，也不内置验证码识别 / 滑块；接管只是「开窗 + 等 + 存 Cookie」，
+    与 1.29.0 的安全边界一致；
+  - 动作失败只警告不抛错：`click .more x5` 在内容加载完后按钮消失是正常现象，
+    抛错会把已经抓到的页面一起废掉；
+  - 选择器带空格必须加引号（`click "div.card > a"`），避免驼峰式模糊解析；
+  - 动作不写进 defaults：这是站点页面结构决定的，不适合全局共享。
+- **验证**：
+  - 518 个离线测试通过（新增 35 个：DSL 解析 / 回环 / 执行 / 预算 / 配置校验 /
+    编辑器往返 / 接管成功 / 取消 / 无登录页 / CLI 分支）；
+  - 本地端到端：`render: true` + `click "#more"` 抓 1 → 3 条；CDP 探针验证
+    Enter 可提交表单；
+  - 打包版重建后 `--cli --version` 1.31.0、`--cli list`、`--cli check-config` 正常；
+  - 系统体检 31 项：新增「页面动作点击加载更多」通过；本次 29 项通过、
+    2 个外网预设（quotes / books）因本地 DNS 跳过。
+- **未决 / 下次入口**：
+  - 动作仍然只覆盖「能点出来」的页面；滚动触发的无限流需要配合 `max_pages`
+    或 `--limit`，没有做「滚到不出新内容为止」的自动判定；
+  - 接管登录只在账号窗口和 CLI 里有入口，定时任务失败后不会自动弹窗（无人值守时
+    也没人能点），后续可加「登录态即将过期」提醒；
+  - 详情页动作目前不支持「等某个元素出现再点」，需要的话下一版补 `waitfor 选择器`。
 
 ### 条目模板
 

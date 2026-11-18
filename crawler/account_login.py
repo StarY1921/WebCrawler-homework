@@ -7,13 +7,18 @@
 * 不把密码写进日志、异常信息或 URL；
 * 成功只保存登录态 Cookie（DPAPI 加密），密码仍留在账号文件里。
 
-调用方拿到异常后应回退到 ``crawler login`` 人工登录，或换下一个账号。
+调用方拿到 ``LoginNeedsHuman`` 后可以走两条路：
+
+* ``takeover_login``：打开可见浏览器，由本人完成验证码 / 手机验证，完成后
+  把这份账号的登录态存下来（界面「人工接管」和 CLI ``accounts login --takeover``）；
+* 或者换下一个账号（``crawler/account_flow.py`` 的保底逻辑）。
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -23,6 +28,7 @@ from .config import LoginRule, SiteConfig
 from .login import origin_state, save_storage_state
 
 DEFAULT_TIMEOUT = 60.0
+TAKEOVER_TIMEOUT = 300.0
 
 
 class AccountLoginError(RuntimeError):
@@ -31,6 +37,10 @@ class AccountLoginError(RuntimeError):
 
 class LoginNeedsHuman(AccountLoginError):
     """页面出现验证码 / 2FA，必须人工完成。"""
+
+
+class LoginTakeoverCancelled(AccountLoginError):
+    """人工接管登录被取消（用户点了取消 / 关掉了窗口）。"""
 
 
 def _js_string(value: Any) -> str:
@@ -224,6 +234,122 @@ def auto_login(
         count = save_storage_state(Path(state_file), cookies, origins)
         log.info(
             "账号自动登录成功：%s（%d 条 Cookie，已加密保存）",
+            Path(state_file).name,
+            count,
+        )
+        return {
+            "path": str(state_file),
+            "cookies": count,
+            "origin": origins,
+            "url": final_url,
+        }
+    finally:
+        try:
+            browser.close()
+        except Exception:  # noqa: BLE001 - 关窗失败不影响结果
+            pass
+
+
+# ---------------------------------------------------------------------------
+# 人工接管：验证码 / 2FA 时开可见浏览器，让人自己登录，再保存这份账号的会话
+# ---------------------------------------------------------------------------
+
+def _cookie_names(browser: CDPBrowser) -> set[str]:
+    try:
+        return {
+            str(cookie.get("name") or "")
+            for cookie in browser.cookies()
+            if isinstance(cookie, dict)
+        }
+    except BrowserError:
+        return set()
+
+
+def _takeover_succeeded(
+    browser: CDPBrowser,
+    rule: Optional[LoginRule],
+    login_url: str,
+    baseline: set[str],
+) -> bool:
+    """判断人工登录是否已经完成：成功标记出现，或离开登录页且多了新 Cookie。"""
+    if rule is not None and rule.success:
+        try:
+            if browser.evaluate(_exists_expression([rule.success])):
+                return True
+        except BrowserError:
+            pass
+
+    current = browser.current_url()
+    if not current or not login_url:
+        return False
+    current_key = current.split("#", 1)[0].rstrip("/")
+    login_key = login_url.split("#", 1)[0].rstrip("/")
+    if current_key == login_key:
+        return False
+    if "login" in current_key.lower():
+        return False
+    return bool(_cookie_names(browser) - baseline)
+
+
+def takeover_login(
+    site: SiteConfig,
+    *,
+    state_file: Path,
+    url: str = "",
+    timeout: float = TAKEOVER_TIMEOUT,
+    done_event: Optional[threading.Event] = None,
+    cancel_event: Optional[threading.Event] = None,
+    logger: Optional[logging.Logger] = None,
+    browser_factory: Any = CDPBrowser,
+    poll: float = 0.6,
+) -> Dict[str, Any]:
+    """打开可见浏览器，等本人完成登录 / 验证码，然后把会话存进账号。
+
+    ``done_event`` / ``cancel_event`` 由界面或 CLI 控制：点「已完成」让
+    ``done_event`` 置位，点「取消」让 ``cancel_event`` 置位。没有回调时
+    靠自动判断（成功标记出现 / 离开登录页且多了 Cookie）和超时兜底。
+
+    不做验证码识别，也不读密码：这里只负责开窗、等、存 Cookie。
+    """
+    log = logger or logging.getLogger(__name__)
+    rule = site.login
+    target = str(url or (rule.url if rule is not None else "") or "").strip()
+    if not target:
+        target = site.start_urls[0] if site.start_urls else ""
+    if not target.startswith(("http://", "https://")):
+        raise AccountLoginError(f"站点 {site.key} 没有可打开的登录页")
+
+    browser = browser_factory(headless=False, timeout=30.0)
+    try:
+        try:
+            browser.start()
+            browser.navigate(target, wait_until="domcontentloaded", timeout=30.0)
+        except BrowserError as exc:
+            raise AccountLoginError(f"打开登录页失败：{exc}") from exc
+
+        baseline = _cookie_names(browser)
+        deadline = time.monotonic() + max(30.0, float(timeout))
+        while True:
+            if cancel_event is not None and cancel_event.is_set():
+                raise LoginTakeoverCancelled("已取消人工登录，账号没有更新")
+            if done_event is not None and done_event.is_set():
+                break
+            if _takeover_succeeded(browser, rule, target, baseline):
+                break
+            if time.monotonic() >= deadline:
+                raise AccountLoginError(
+                    f"等待人工登录超过 {float(timeout):.0f} 秒，账号没有更新"
+                )
+            time.sleep(max(0.1, poll))
+
+        cookies = browser.cookies()
+        if not cookies:
+            raise AccountLoginError("登录后没有拿到 Cookie，可能还没有真正登录")
+        final_url = browser.current_url() or target
+        origins = origin_state(final_url, browser.local_storage())
+        count = save_storage_state(Path(state_file), cookies, origins)
+        log.info(
+            "人工接管登录完成：%s（%d 条 Cookie，已加密保存）",
             Path(state_file).name,
             count,
         )

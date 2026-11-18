@@ -331,7 +331,8 @@ def build_parser() -> argparse.ArgumentParser:
     accounts.add_argument(
         "action",
         choices=("list", "import", "remove", "use", "login"),
-        help="list=列表，import=导入，remove=删除，use=设为主账号，login=立即自动登录",
+        help="list=列表，import=导入，remove=删除，use=设为主账号，"
+        "login=立即自动登录（遇到验证码可加 --takeover 人工完成）",
     )
     accounts.add_argument("site", help="站点 key")
     accounts.add_argument("name", nargs="?", help="账号名（也可用 --name）")
@@ -354,6 +355,14 @@ def build_parser() -> argparse.ArgumentParser:
     accounts.add_argument("--note", help="备注")
     accounts.add_argument(
         "--primary", action="store_true", help="导入后设为主账号"
+    )
+    accounts.add_argument(
+        "--takeover", action="store_true",
+        help="自动登录遇到验证码时打开可见浏览器，由你完成登录后保存登录态",
+    )
+    accounts.add_argument(
+        "--timeout", type=float, default=300.0,
+        help="人工接管等待登录的最长秒数（默认 300）",
     )
     accounts.add_argument("-c", "--config", **_COMMON_AFTER)
     accounts.add_argument("-v", "--verbose", action="store_true", default=argparse.SUPPRESS)
@@ -618,6 +627,42 @@ def _read_imported_text(args: argparse.Namespace) -> tuple[str, str]:
     return cookie_text, state_text
 
 
+def _takeover_cli_login(
+    site: SiteConfig, args: argparse.Namespace, name: str, base_dir: Path
+) -> Dict[str, Any]:
+    """CLI 版人工接管：开可见浏览器，回终端按 Enter 表示登录完成。"""
+    from .account_login import takeover_login
+
+    rule = site.login
+    target = (rule.url if rule is not None else "") or (
+        site.start_urls[0] if site.start_urls else ""
+    )
+    print("需要你在浏览器里完成验证码 / 手机验证。")
+    print(f"正在打开浏览器窗口：{target}")
+    print("完成后回到终端按 Enter；也可以直接按 Ctrl+C 取消。")
+
+    done = threading.Event()
+    cancel = threading.Event()
+
+    def ask() -> None:
+        try:
+            input("登录完成后按 Enter…")
+            done.set()
+        except EOFError:  # 没有可交互终端（计划任务 / 管道）
+            cancel.set()
+
+    threading.Thread(target=ask, daemon=True).start()
+    timeout = float(getattr(args, "timeout", 300.0) or 300.0)
+    return takeover_login(
+        site,
+        state_file=state_path(base_dir, site.key, name),
+        done_event=done,
+        cancel_event=cancel,
+        timeout=timeout,
+        logger=logging.getLogger("crawler"),
+    )
+
+
 def _cmd_accounts(site: SiteConfig, args: argparse.Namespace) -> int:
     base_dir = state_base_dir(Path(str(args.config)))
     action = str(args.action)
@@ -697,8 +742,23 @@ def _cmd_accounts(site: SiteConfig, args: argparse.Namespace) -> int:
             )
         except LoginNeedsHuman as exc:
             print(f"需要人工完成验证：{exc}", file=sys.stderr)
-            print(f"请运行：crawler login {site.key}（完成后可用 accounts import 导入）")
-            return 1
+            if not getattr(args, "takeover", False):
+                print(
+                    f"可以加 --takeover 打开浏览器人工完成，"
+                    f"或运行：crawler login {site.key}",
+                    file=sys.stderr,
+                )
+                return 1
+            try:
+                result = _takeover_cli_login(site, args, name, base_dir)
+            except (AccountLoginError, OSError) as take_exc:
+                print(f"人工接管登录失败：{take_exc}", file=sys.stderr)
+                return 1
+            print(
+                f"登录成功：{result['path']}（{result['cookies']} 条 Cookie，"
+                f"已加密保存到账号 {name}）"
+            )
+            return 0
         except (AccountLoginError, OSError) as exc:
             print(f"自动登录失败：{exc}", file=sys.stderr)
             return 1

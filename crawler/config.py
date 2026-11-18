@@ -27,6 +27,8 @@ from typing import Any, Dict, List, Optional, Tuple
 import soupsieve
 import yaml
 
+from .actions import ActionError, PageAction, parse_actions
+
 
 class ConfigError(ValueError):
     """配置格式或取值错误。错误信息里带 YAML 路径（如 sites.quotes.list.fields.text）。"""
@@ -81,6 +83,7 @@ _FIELD_KEYS = {
 _SITE_KEYS = set(DEFAULT_SETTINGS) | {
     "name", "start_urls", "output", "unique_by", "list", "next", "detail",
     "source", "aliases", "variables", "cursor", "request", "login",
+    "actions", "detail_actions",
 }
 
 # start_urls / 请求体里允许出现的占位符：固定的 keyword / page，加上站点自定义变量
@@ -694,6 +697,9 @@ class SiteConfig:
     cursor: Optional[CursorRule] = None
     request: Optional[RequestRule] = None
     login: Optional[LoginRule] = None
+    # 页面动作：渲染后先点 / 滚 / 填，再取值（需要 render: true）
+    actions: List[PageAction] = field(default_factory=list)
+    detail_actions: List[PageAction] = field(default_factory=list)
 
     @property
     def field_names(self) -> List[str]:
@@ -879,6 +885,29 @@ def _parse_site(key: str, raw: Any, defaults: Dict[str, Any]) -> SiteConfig:
     if raw.get("login") is not None:
         login_rule = LoginRule.parse(raw["login"], f"{where}.login")
 
+    try:
+        actions = parse_actions(raw.get("actions"), f"{where}.actions")
+        detail_actions = parse_actions(
+            raw.get("detail_actions"), f"{where}.detail_actions"
+        )
+    except ActionError as exc:
+        raise ConfigError(str(exc)) from exc
+
+    if actions or detail_actions:
+        if source == "json":
+            raise ConfigError(
+                f"{where}：JSON 接口源没有页面可点，不能配置 actions / detail_actions"
+            )
+        if not _as_bool(merged.get("render"), f"{where}.render"):
+            raise ConfigError(
+                f"{where}：配置了页面动作（actions / detail_actions），"
+                f"需要同时打开 render: true"
+            )
+        if detail_actions and detail is None:
+            raise ConfigError(
+                f"{where}.detail_actions：还没有配置 detail，详情页动作不会生效"
+            )
+
     if cursor is not None:
         if any("{page}" in url for url in start_urls) or (
             request is not None and request.has_placeholder("page")
@@ -941,6 +970,8 @@ def _parse_site(key: str, raw: Any, defaults: Dict[str, Any]) -> SiteConfig:
         cursor=cursor,
         request=request,
         login=login_rule,
+        actions=actions,
+        detail_actions=detail_actions,
     )
 
     # unique_by 引用不存在的字段，通常是拼写错误，直接拦下来

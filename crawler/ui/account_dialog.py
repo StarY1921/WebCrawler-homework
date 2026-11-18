@@ -24,6 +24,7 @@ from ..accounts import (
     state_path,
 )
 from ..config import SiteConfig
+from .login_takeover import LoginTakeoverDialog
 from .theme import (
     BG,
     CARD,
@@ -153,6 +154,9 @@ class AccountDialog(tk.Toplevel):
         footer.pack(fill="x", pady=(10, 0))
         primary_button(footer, "导入 / 保存", self._import).pack(side="left")
         secondary_button(footer, "自动登录", self._auto_login).pack(
+            side="left", padx=(8, 0)
+        )
+        secondary_button(footer, "人工接管", self._takeover_clicked).pack(
             side="left", padx=(8, 0)
         )
         ghost_button(footer, "设为主账号", self._make_primary).pack(
@@ -300,6 +304,7 @@ class AccountDialog(tk.Toplevel):
             return
         self._set_status("正在自动登录…（遇到验证码会停下）")
         self._busy = True
+        self._pending_name = name
         result: Dict[str, Any] = {}
 
         def worker() -> None:
@@ -327,6 +332,7 @@ class AccountDialog(tk.Toplevel):
             self.after(300, lambda: self._poll_login(thread, result))
             return
         self._busy = False
+        name = getattr(self, "_pending_name", "") or self._selected_name()
         if result.get("ok"):
             self._refresh()
             self._notify()
@@ -335,12 +341,53 @@ class AccountDialog(tk.Toplevel):
                 OK,
             )
         elif result.get("need_human"):
-            self._set_status(
-                f"需要人工验证：{result['need_human']}；请用浏览器登录助手完成。",
-                WARN,
-            )
+            message = str(result["need_human"])
+            self._set_status(f"需要人工验证：{message}", WARN)
+            if messagebox.askyesno(
+                "需要人工完成验证",
+                f"{message}\n\n现在打开浏览器人工接管吗？"
+                "在浏览器里完成验证码 / 手机验证后，程序会把这份账号的 Cookie 存下来。",
+                parent=self,
+            ):
+                self._takeover(name)
         else:
             self._set_status(f"自动登录失败：{result.get('error', '未知错误')}", ERROR)
+
+    # ----- 人工接管 -----
+
+    def _takeover_clicked(self) -> None:
+        name = self._selected_name() or self._name_var.get().strip()
+        if name and self._account(name) is not None:
+            self._takeover(name)
+
+    def _takeover(self, name: str) -> None:
+        if self._site.login is None:
+            self._set_status(
+                "站点没有配置 login 规则；可以先用 crawler login 登录，再导入 Cookie。"
+            )
+            return
+        self._set_status("已打开浏览器窗口，请在窗口里完成登录 / 验证码…", WARN)
+        LoginTakeoverDialog(
+            self,
+            self._site,
+            state_path(self._base_dir, self._site.key, name),
+            url=self._site.login.url,
+            on_success=lambda info: self._after_takeover(name, info),
+            on_close=self._regain_grab,
+        )
+
+    def _after_takeover(self, name: str, info: Dict[str, Any]) -> None:
+        self._refresh()
+        self._notify()
+        self._set_status(
+            f"{name} 登录成功：{info['cookies']} 条 Cookie，已加密保存到账号。", OK
+        )
+
+    def _regain_grab(self) -> None:
+        try:
+            self.grab_set()
+        except tk.TclError:
+            pass
 
     def _make_primary(self) -> None:
         name = self._selected_name()

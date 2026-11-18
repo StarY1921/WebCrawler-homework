@@ -548,7 +548,9 @@ class Spider:
 
     def _fetch_detail_data(self, url: str) -> Dict[str, Any]:
         """只做请求与解析，可在工作线程执行；统计必须回主线程更新。"""
-        resp = self.fetcher.get(url)
+        # Fetcher 支持 get_detail（详情页用 detail_actions）；测试替身只有 get
+        fetch_detail = getattr(self.fetcher, "get_detail", None)
+        resp = fetch_detail(url) if fetch_detail is not None else self.fetcher.get(url)
         soup = make_soup(resp.text)
         data = extract(soup, self.site.detail.fields, resp.url)
 

@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -23,9 +24,12 @@ import urllib.request
 from collections import defaultdict, deque
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Sequence
 
 import websocket
+
+from .actions import KEYS as KEY_CODES
+from .actions import PageAction, run_actions
 
 
 class BrowserError(RuntimeError):
@@ -591,6 +595,7 @@ class CDPBrowser:
         timeout: Optional[float] = None,
         wait_selector: str = "",
         render_wait: int = 0,
+        actions: Sequence[PageAction] = (),
     ) -> PageResult:
         self.start()
         assert self.session is not None
@@ -639,6 +644,15 @@ class CDPBrowser:
         if render_wait:
             time.sleep(max(0, render_wait) / 1000.0)
 
+        # 页面动作：点「加载更多」/ 滚动 / 填搜索框，让懒加载内容先出来再取 HTML
+        if actions:
+            run_actions(
+                self,
+                actions,
+                logger=logging.getLogger("crawler"),
+                budget=max(30.0, total_timeout),
+            )
+
         try:
             final_url = str(self._evaluate("location.href") or self._final_url or url)
         except BrowserError:
@@ -669,6 +683,31 @@ class CDPBrowser:
         """在页面里执行一段 JS（账号自动登录用；不要拿它做验证码绕过）。"""
         self.start()
         return self._evaluate(expression)
+
+    def press_key(self, key: str) -> None:
+        """在当前焦点按一下键（页面动作 press 用，走 CDP 输入事件）。"""
+        self.start()
+        assert self.session is not None
+        name = str(key or "").strip()
+        code = KEY_CODES.get(name)
+        if code is None:
+            raise BrowserError(f"不支持的按键：{key!r}")
+        params: dict[str, Any] = {
+            "key": name,
+            "code": name,
+            "windowsVirtualKeyCode": code,
+            "nativeVirtualKeyCode": code,
+        }
+        text = {"Enter": "\r", "Space": " "}.get(name, "")
+        # 用 keyDown（而不是 rawKeyDown）：Chrome 会额外合成 char 事件，
+        # Enter 才能真的提交表单 / 触发按钮默认行为。
+        down = dict(params, type="keyDown")
+        if text:
+            down["text"] = text
+        self.session.call("Input.dispatchKeyEvent", down, timeout=self.timeout)
+        self.session.call(
+            "Input.dispatchKeyEvent", dict(params, type="keyUp"), timeout=self.timeout
+        )
 
     def local_storage(self) -> dict[str, str]:
         """当前页面的 localStorage；读不到时返回空字典。"""

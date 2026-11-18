@@ -1,17 +1,17 @@
 # 系统体检报告
 
-- 时间：2026-11-18 23:37
-- 版本：1.30.0
+- 时间：2026-11-19 00:03
+- 版本：1.31.0
 - 打包版：D:\ForUse\use\code\web-crawler\WebCrawler\WebCrawler.exe
-- 结果：**30/30** 项通过
+- 结果：**29/29** 项通过（2 项跳过）
 
 | 结果 | 检查项 | 详情 |
 |---|---|---|
-| ✅ | 打包版版本号 | crawler 1.30.0 |
+| ✅ | 打包版版本号 | crawler 1.31.0 |
 | ✅ | 打包版 --smoke | exit=0 |
 | ✅ | 干净目录首次启动 | exit=0 config=True |
-| ✅ | 预设 quotes | exit=0 items=3 errors=0 |
-| ✅ | 预设 books | exit=0 items=3 errors=0 |
+| ⏭️ | 预设 quotes | 域名无法解析（本地 DNS / 上游问题，已跳过） |
+| ⏭️ | 预设 books | 域名无法解析（本地 DNS / 上游问题，已跳过） |
 | ✅ | 预设 github_search | exit=0 items=2 errors=0 |
 | ✅ | 预设 stackoverflow_search | exit=0 items=2 errors=0 |
 | ✅ | 预设 bilibili_search | exit=0 items=2 errors=0 |
@@ -31,6 +31,7 @@
 | ✅ | POST 请求体翻页 | exit=0 rows=2 |
 | ✅ | 账号导入与列表 | imports=[True, True] exit=0 |
 | ✅ | 账号保底切换 | exit=0 {"text": "ok"} |
+| ✅ | 页面动作点击加载更多 | exit=0 rows=3 |
 | ✅ | check-config 静态体检 | exit=0 strict=1 |
 | ✅ | JSON 游标翻页 | exit=0 rows=4 |
 | ✅ | Excel 输出可读回 | exit=0 rows=2 |

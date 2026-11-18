@@ -1,8 +1,8 @@
 # 配置化网页爬虫
 
-[![Version](https://img.shields.io/badge/version-1.30.0-D9F24B)](https://github.com/StarY1921/WebCrawler-homework)
+[![Version](https://img.shields.io/badge/version-1.31.0-D9F24B)](https://github.com/StarY1921/WebCrawler-homework)
 [![Python](https://img.shields.io/badge/python-3.9%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![Tests](https://img.shields.io/badge/tests-483%20passed-brightgreen)](tests)
+[![Tests](https://img.shields.io/badge/tests-518%20passed-brightgreen)](tests)
 [![Platform](https://img.shields.io/badge/platform-Windows-0078D4?logo=windows)](https://www.microsoft.com/windows)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -25,6 +25,8 @@
 - POST / JSON 请求：`request: {method: POST, json: {...}}` 或 `form:`，请求体里的 `{keyword}` / `{page}` / `{cursor}` 与站点变量会按页填入；302 自动退化为 GET，307 / 308 保留方法与请求体
 - 变更告警：每轮把看到的条目写进 `<输出前缀>.snapshot.json`，`--alert-on changed` 只在有新增或内容变化时发 Webhook；`.changes.json` 记录字段级差异
 - 选择器自愈：字段可配置 `alternates` 备用选择器，主选择器失效时自动回退，不用等站点改版后手工修
+- 页面动作：`render: true` 的站点可以加 `actions` / `detail_actions`，渲染后先点「加载更多」、滚到底、往搜索框里填字、按 Enter，再取 HTML。写法是一行一条：`click "#more" x3 wait 1.2` / `scroll bottom` / `type "#kw" 猫` / `press Enter` / `wait 1`；找不到元素只记警告、不中断整页，界面站点编辑器的「页面动作」和「详情页动作」两个输入框与 YAML 等价
+- 登录接管：自动登录遇到验证码 / 短信 / 扫码时，账号窗口点「人工接管」（或 `accounts login <站点> <账号> --takeover`）打开可见浏览器，由本人完成后把这份账号的 Cookie 加密存下来；不识别、不绕过验证码
 - 字段质量报告：每轮写 `<输出前缀>.quality.json`（各字段填充率），命令行摘要同时给出最低的三个字段
 - 静态配置体检：`check-config` 不联网检查全部站点（登录态文件、POST+robots、输出撞车、cursor 缺 `end_path` 等），适合放进 CI
 - 站点的 `aliases` 写常用叫法（如 `[b站, bilibili, 哔哩哔哩]`），简单模式的「智能搜索」据此识别一句话里的站点；关键词周围的口语会被自动剥掉
@@ -43,10 +45,10 @@
 - 定时任务类型：除「抓取」外还能建「保活登录态」和「补跑失败项」任务，计划任务列表会标注类型，避免每天白跑一轮抓取
 - 登录态复用：`login` 命令打开真实浏览器，由人完成登录 / 验证码后保存 `storage_state`；之后 HTTP 抓取与 JS 渲染都自动复用。登录态用 Windows DPAPI 加密落盘，右侧「登录态」看板可看状态 / 有效期，还能打开 Cookie 明细（默认打码）、一键刷新或清除
 - 多账号与保底：一个站点可导入多个 Cookie / 登录态 / 账号密码，运行时按主账号 → 备用账号 → 匿名选择；请求遇到 401 / 403 或跳登录页会切下一个账号重试
-- 账号密码自动登录：配置 `login` 选择器后，无验证码的普通表单会自动填表并保存登录态；验证码 / 2FA 一律停下交给人，不破解
+- 账号密码自动登录：配置 `login` 选择器后，无验证码的普通表单会自动填表并保存登录态；验证码 / 2FA 一律停下交给人，不破解；需要时可用「人工接管」在可见浏览器里完成后保存
 - 账号文件与登录态都用 Windows DPAPI 加密，密码不回显、不进日志；支持 Cookie 头、storage_state、CSV / JSON 批量导入
 - 界面：保留石墨酸柠 / 冷钢灰配色，卡片改为圆角面板、按钮改为胶囊形，中文用微软雅黑、数字用 Segoe UI，整体更接近网页仪表盘
-- 附带 483 个离线测试，不联网也能验证整条链路
+- 附带 518 个离线测试，不联网也能验证整条链路
 
 ## 目录结构
 
@@ -281,6 +283,7 @@ python -m crawler --version
 | `refresh` | 用登录态访问一次站点，把 `Set-Cookie` 合并回登录态；适合计划任务保活 |
 | `cookies` | 查看登录态里的全部 Cookie：默认打码；`--show-values` 显示明文，`--json` 输出结构化结果 |
 | `accounts` | 账号库：`list` / `import` / `use` / `remove` / `login`；支持 Cookie、storage_state、账号密码与 CSV/JSON 批量导入 |
+| `accounts login --takeover` | 自动登录遇到验证码 / 2FA 时打开可见浏览器，由你完成后把登录态存进该账号 |
 | `--account NAME` | 指定账号，可重复；第一个是主账号，其余按顺序保底 |
 | `--no-auto-login` | 登录态失效时不使用保存的账号密码自动登录 |
 | `--no-accounts` | 忽略账号库，只用 `--storage-state` / 默认登录态 |
@@ -444,11 +447,12 @@ WebCrawler.exe --cli accounts import mysite --file accounts.csv
 WebCrawler.exe --cli accounts list mysite
 WebCrawler.exe --cli accounts use mysite 主号
 WebCrawler.exe --cli accounts login mysite 主号
+WebCrawler.exe --cli accounts login mysite 主号 --takeover   # 遇到验证码时人工接管
 WebCrawler.exe --cli accounts remove mysite 备号
 ```
 
 图形界面：右侧「登录态」卡片 →「账号」，可以填 Cookie 或用户名 / 密码导入，
-列表里设主账号、自动登录、删除；登录态明细仍可点「明细」查看（默认打码）。
+列表里设主账号、自动登录、人工接管、删除；登录态明细仍可点「明细」查看（默认打码）。
 
 ### 自动登录的配置
 
@@ -467,6 +471,18 @@ login:
 
 自动登录只做普通表单提交：检测到验证码 / 2FA 会抛「需要人工验证」并跳过该账号，
 不会破解，也不会重复尝试到锁定账号。成功后的 Cookie 会 DPAPI 加密写回账号目录。
+
+需要人工过验证码时，用「人工接管」把这一步接上：
+
+```powershell
+WebCrawler.exe --cli accounts login mysite 主号 --takeover
+```
+
+程序会打开一个可见浏览器窗口停在登录页，你在窗口里完成验证码 / 短信 / 扫码，
+回到终端按 Enter（界面里是点「我已完成登录」）；程序把这份账号的 Cookie 与
+localStorage 加密存回账号，之后的抓取和定时任务直接用它。默认最多等 300 秒，
+`--timeout 600` 可以放宽。它只负责开窗、等你、存 Cookie——不读取验证码，
+也不替你识别。
 
 ### 保底顺序与触发条件
 
@@ -812,6 +828,8 @@ JSON 源可以直接在站点表单里编辑：数据源切到「JSON 接口」�
 | `render_wait` | `0` | 渲染后再等多少毫秒 |
 | `wait_selector` | 无 | 渲染时等待这个元素出现 |
 | `wait_until` | `domcontentloaded` | 导航等待策略：`commit` / `domcontentloaded` / `load` / `networkidle`（网络空闲 0.5 秒） |
+| `actions` | 无 | 列表页渲染后执行的动作，一行一条，见下方「页面动作」；需要 `render: true` |
+| `detail_actions` | 无 | 详情页渲染后执行的动作，写法同 `actions`；需要 `detail` |
 | `storage_state` | 无 | 登录态文件（Playwright JSON 结构：`cookies` + `origins.localStorage`）。`login` 生成的文件已 DPAPI 加密；HTTP 取 Cookie，render 连 localStorage 一起恢复。默认自动找 `data/<站点>.storage.json` |
 | `login` | 无 | 账号密码自动登录：`{url, username, password, submit?, success?, captcha?}`；检测到验证码 / 2FA 会停止，交回人工登录 |
 | `encoding` | 自动 | 强制编码，如 `gbk` |
@@ -861,6 +879,49 @@ JSON 源可以直接在站点表单里编辑：数据源切到「JSON 接口」�
 
 > 上 JS 渲染之前，先在浏览器 F12 → Network 里找 XHR/JSON 接口。
 > 很多“必须渲染”的页面其实有一个直接返回 JSON 的接口，请求它更快更稳。
+
+**8. 内容要点一下 / 滚一下才出来（页面动作）**：
+
+有些列表首次只渲染几条，剩下的要点「加载更多」或滚到底才补上。给站点加
+`actions`，渲染完成后程序会先做一遍动作，再取 HTML：
+
+```yaml
+    render: true
+    actions:
+      - click "#load-more" x3 wait 1.2   # 点 3 次，每次等 1.2 秒
+      - scroll bottom                    # 再滚到底，触发懒加载
+      - wait 0.8                         # 给异步请求留点时间
+    detail_actions:
+      - click ".tab-reviews"             # 详情页先切到「评论」标签
+      - scroll bottom x2 wait 0.5
+```
+
+一行一条，动作后面可以跟 `xN`（重复次数）和 `wait 秒`（每次之后等待），顺序不限；
+也可以写成映射：
+
+```yaml
+    actions:
+      - {action: click, selector: ".load-more", repeat: 3, wait: 1.2}
+```
+
+| 动作 | 作用 |
+|---|---|
+| `click <选择器>` | 点一下元素（会先滚动到可视区域） |
+| `hover <选择器>` | 鼠标移上去，展开悬停菜单 |
+| `type <选择器> <文字>` | 往输入框里填字，触发 `input` / `change` |
+| `press <按键>` | 在当前焦点按键：`Enter` / `Tab` / `Escape` / `ArrowDown` / `Space` 等 |
+| `scroll [bottom\|top\|<像素>]` | 滚到页面底部 / 顶部，或滚动指定像素 |
+| `wait <秒>` | 单纯等待 |
+
+规则：
+
+- 选择器里有空格（如 `div.card > a`）要加双引号：`click "div.card > a"`
+- 找不到元素只记一条警告并跳过这条动作的剩余重复，不会让整页抓取失败
+  （「加载更多」点到最后按钮消失是正常的）
+- 单页最多 20 条动作、单条最多重复 20 次、整组动作最多 90 秒；超时后
+  剩余动作跳过、继续抓取
+- 界面站点编辑器的「页面动作 / 详情页动作」就是这两个键，填了会自动打开 JS 渲染
+- 只会做点击 / 滚动 / 输入这类页面操作，不执行任意 JS，也不碰验证码
 
 ## B 站公开接口怎么用
 
@@ -1051,12 +1112,14 @@ python -m unittest discover -s tests -t . -v
 - `test_config_check.py`：静态配置体检的警告项、`--strict` 与 `--json` 退出码
 - `test_accounts.py`：账号加密存取、Cookie / storage_state / CSV 导入、主账号排序、自动登录与验证码停止
 - `test_account_fallback.py`：401 / 登录跳转时切换备用账号，没有备用时报错
+- `test_actions.py`：页面动作 DSL 解析 / 回环 / 执行与预算、配置校验、编辑器往返
+- `test_login_takeover.py`：人工接管的成功 / 取消 / 无登录页分支、CLI `--takeover` 流程
 - `test_mysql.py`：MySQL upsert（`ON DUPLICATE KEY UPDATE`）与无唯一键回退
 
 ### 系统体检
 
 ```powershell
-python tools\health_check.py            # 打包版、干净目录、12 个预设、登录、账号保底、多容器、POST、check-config、Excel
+python tools\health_check.py            # 打包版、干净目录、12 个预设、登录、账号保底、多容器、POST、页面动作、check-config、Excel
 python tools\health_check.py --scheduler # 额外创建/执行/删除一个真实 Windows 计划任务
 ```
 

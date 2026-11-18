@@ -7,4 +7,4 @@
 from .config import AppConfig, ConfigError, SiteConfig, load_config
 
 __all__ = ["AppConfig", "ConfigError", "SiteConfig", "load_config"]
-__version__ = "1.30.0"
+__version__ = "1.31.0"

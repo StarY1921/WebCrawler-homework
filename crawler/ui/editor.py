@@ -13,6 +13,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 import yaml
 
+from ..actions import ActionError, actions_to_text, parse_actions
 from ..autodetect import Candidate, DetectionResult, detect_from_url
 from ..config import ConfigError, load_config
 from ..selector_check import run_selector_check
@@ -271,6 +272,8 @@ _FORM_OWNED_KEYS = frozenset(
         "render",
         "wait_selector",
         "render_wait",
+        "actions",
+        "detail_actions",
     }
 )
 
@@ -357,6 +360,10 @@ def site_dict_from_form(
             )
         )
         has_cursor = bool(base and isinstance(base.get("cursor"), dict))
+        actions_text = str(values.get("actions") or "").strip()
+        detail_actions_text = str(values.get("detail_actions") or "").strip()
+        if actions_text or detail_actions_text:
+            raise ValueError("JSON 接口源没有页面可点，不能配置页面动作")
         if max_pages > 1 and not (uses_template or has_cursor):
             raise ValueError(
                 "JSON 接口源要翻多页，请在网址里使用 {page}，"
@@ -399,6 +406,20 @@ def site_dict_from_form(
         render_wait = int(values.get("render_wait") or 0)
         if render_wait:
             site["render_wait"] = render_wait
+
+    actions_text = str(values.get("actions") or "").strip()
+    detail_actions_text = str(values.get("detail_actions") or "").strip()
+    if actions_text or detail_actions_text:
+        # 页面动作靠浏览器执行，勾不勾「JS 渲染」都按需要打开
+        site["render"] = True
+        if actions_text:
+            site["actions"] = [
+                line.strip() for line in actions_text.splitlines() if line.strip()
+            ]
+        if detail_actions_text:
+            site["detail_actions"] = [
+                line.strip() for line in detail_actions_text.splitlines() if line.strip()
+            ]
 
     if base:
         for raw_key, raw_value in base.items():
@@ -463,7 +484,22 @@ def form_values_from_site(key: str, raw: Dict[str, Any]) -> Dict[str, Any]:
         "render": bool(raw.get("render", False)),
         "wait_selector": str(raw.get("wait_selector") or ""),
         "render_wait": str(raw.get("render_wait", 0)),
+        "actions": _actions_text(raw.get("actions")),
+        "detail_actions": _actions_text(raw.get("detail_actions")),
     }
+
+
+def _actions_text(raw: Any) -> str:
+    """把 YAML 里的动作（字符串或映射）统一转成多行文本，供表单回填。"""
+    if not raw:
+        return ""
+    try:
+        return actions_to_text(parse_actions(raw))
+    except ActionError:
+        # 写错的动作原样显示，保存时由 config 再做校验并报错
+        if isinstance(raw, str):
+            return raw
+        return "\n".join(str(item) for item in raw if str(item).strip())
 
 
 def build_list_site(
@@ -1162,6 +1198,8 @@ class SiteEditor(tk.Toplevel):
                 "render": False,
                 "wait_selector": "",
                 "render_wait": "0",
+                "actions": "",
+                "detail_actions": "",
             }
 
         # 底部操作栏先占位：表单再长，保存按钮也不会被滚出视野
@@ -1425,6 +1463,24 @@ class SiteEditor(tk.Toplevel):
         self._render_wait_row = self._entry(
             extra, "render_wait", "渲染额外等待（ms）", initial["render_wait"]
         )
+        hairline(extra).pack(fill="x", pady=(14, 10))
+        self._actions_row = self._text(
+            extra,
+            "actions",
+            "页面动作",
+            initial["actions"],
+            hint="每行一条，如 click .load-more x3 / scroll bottom / wait 1；"
+            "找不到元素只记警告",
+            height=3,
+        )
+        self._detail_actions_row = self._text(
+            extra,
+            "detail_actions",
+            "详情页动作",
+            initial["detail_actions"],
+            hint="进入详情页渲染后执行，写法与页面动作相同（可选）",
+            height=2,
+        )
 
         self._on_source_change()
         self.bind("<Escape>", lambda _e: self.destroy())
@@ -1452,13 +1508,13 @@ class SiteEditor(tk.Toplevel):
                 self._optional.pack_forget()
             self._render_var.set(False)
             self._render_check.configure(state="disabled")
-            for row in (self._wait_row, self._render_wait_row):
-                entry = row.get("entry")
-                if entry is not None:
-                    entry.configure(state="disabled")
-                picker = row.get("picker")
-                if picker is not None:
-                    picker.configure(state="disabled")
+            for row in (
+                self._wait_row,
+                self._render_wait_row,
+                self._actions_row,
+                self._detail_actions_row,
+            ):
+                self._set_row_state(row, "disabled")
             entry = self._run_entries["max_pages"]
             entry.delete(0, "end")
             entry.insert(0, "1")
@@ -1477,13 +1533,13 @@ class SiteEditor(tk.Toplevel):
             if not self._optional.winfo_manager():
                 self._optional.pack(fill="x", before=self._extra_wrap)
             self._render_check.configure(state="normal")
-            for row in (self._wait_row, self._render_wait_row):
-                entry = row.get("entry")
-                if entry is not None:
-                    entry.configure(state="normal")
-                picker = row.get("picker")
-                if picker is not None:
-                    picker.configure(state="normal")
+            for row in (
+                self._wait_row,
+                self._render_wait_row,
+                self._actions_row,
+                self._detail_actions_row,
+            ):
+                self._set_row_state(row, "normal")
             self._run_entries["max_pages"].configure(state="normal")
 
     # ----- UI helpers -----
@@ -1547,11 +1603,19 @@ class SiteEditor(tk.Toplevel):
             "hint": hint_widget,
         }
 
-    def _text(self, parent: tk.Misc, key: str, label: str, value: str, hint: str = "") -> None:
+    def _text(
+        self,
+        parent: tk.Misc,
+        key: str,
+        label: str,
+        value: str,
+        hint: str = "",
+        height: int = 3,
+    ) -> Dict[str, Optional[tk.Widget]]:
         box = tk.Frame(parent, bg=CARD)
         box.pack(fill="x", pady=(0, 8))
         box.columnconfigure(1, weight=1)
-        tk.Label(
+        label_widget = tk.Label(
             box,
             text=label,
             font=FONT_SMALL,
@@ -1559,14 +1623,15 @@ class SiteEditor(tk.Toplevel):
             bg=CARD,
             width=15,
             anchor="nw",
-        ).grid(row=0, column=0, sticky="nw", padx=(0, 10))
+        )
+        label_widget.grid(row=0, column=0, sticky="nw", padx=(0, 10))
         holder = tk.Frame(
             box, bg=INPUT_BG, highlightbackground=BORDER, highlightthickness=1
         )
         holder.grid(row=0, column=1, sticky="ew")
         txt = tk.Text(
             holder,
-            height=3,
+            height=height,
             font=FONT,
             wrap="word",
             bg=INPUT_BG,
@@ -1581,15 +1646,27 @@ class SiteEditor(tk.Toplevel):
         txt.insert("1.0", value)
         txt.pack(fill="both", expand=True)
         self.vars[key] = txt  # type: ignore[assignment]
+        hint_widget: Optional[tk.Widget] = None
         if hint:
-            tk.Label(
+            hint_widget = tk.Label(
                 box,
                 text=hint,
                 font=FONT_SMALL,
                 fg=FAINT,
                 bg=CARD,
                 anchor="w",
-            ).grid(row=1, column=1, sticky="w", pady=(4, 0))
+            )
+            hint_widget.grid(row=1, column=1, sticky="w", pady=(4, 0))
+        return {"label": label_widget, "holder": holder, "text": txt, "hint": hint_widget}
+
+    def _set_row_state(
+        self, row: Dict[str, Optional[tk.Widget]], state: str
+    ) -> None:
+        """统一启用/禁用一行控件（Entry、点选按钮、多行文本）。"""
+        for key in ("entry", "picker", "text"):
+            widget = row.get(key)
+            if widget is not None:
+                widget.configure(state=state)
 
     def _center(self) -> None:
         self.update_idletasks()
@@ -1635,6 +1712,8 @@ class SiteEditor(tk.Toplevel):
             "render": val("render"),
             "wait_selector": val("wait_selector"),
             "render_wait": val("render_wait"),
+            "actions": val("actions"),
+            "detail_actions": val("detail_actions"),
         }
         site = site_dict_from_form(values, self._base_site)
         return key, site

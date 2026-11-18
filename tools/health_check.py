@@ -90,6 +90,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 }
             ).encode("utf-8")
             self.send_response(200)
+        elif self.path.startswith("/actions"):
+            body = b"""<html><body>
+<div id="list"><div class="item"><span>one</span></div></div>
+<button id="more" onclick="for (let i = 0; i < 2; i++) {
+  const d = document.createElement('div'); d.className = 'item';
+  d.innerHTML = '<span>more</span>';
+  document.getElementById('list').appendChild(d);
+}">more</button>
+</body></html>"""
+            self.send_response(200)
         elif self.path.startswith("/multi"):
             body = (
                 b"<html><body>"
@@ -419,6 +429,54 @@ def check_accounts_fallback() -> list[Result]:
     finally:
         server.shutdown()
     return results
+
+
+def check_page_actions() -> Result:
+    """渲染 + 页面动作：点一次「加载更多」，条目应该从 1 变成 3。"""
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    folder = OUT / "actions"
+    if folder.exists():
+        shutil.rmtree(folder)
+    config_dir = folder / "config"
+    config_dir.mkdir(parents=True)
+    config = config_dir / "sites.yaml"
+    config.write_text(
+        f"""sites:
+  actions:
+    name: 页面动作
+    start_urls: ["http://127.0.0.1:{port}/actions"]
+    respect_robots: false
+    render: true
+    actions:
+      - click "#more" wait 0.3
+    list:
+      container: "div.item"
+      fields:
+        text: "span"
+    output: "{(folder / 'out').as_posix()}"
+""",
+        encoding="utf-8",
+    )
+    try:
+        proc = run(
+            [str(EXE), "--cli", "-c", str(config), "run", "actions", "-f", "jsonl"],
+            cwd=folder,
+            timeout=180,
+        )
+    finally:
+        server.shutdown()
+    out = folder / "out.jsonl"
+    rows = (
+        len(out.read_text(encoding="utf-8").splitlines()) if out.is_file() else 0
+    )
+    detail = f"exit={proc.returncode} rows={rows}"
+    if rows != 3:
+        tail = (proc.stdout or proc.stderr or "").strip().splitlines()[-2:]
+        if tail:
+            detail += " | " + tail[-1][:100]
+    return Result("页面动作点击加载更多", proc.returncode == 0 and rows == 3, detail)
 
 
 def check_config_static() -> Result:
@@ -777,6 +835,7 @@ def main() -> int:
     results.extend(check_login_and_refresh())
     results.extend(check_multi_post())
     results.extend(check_accounts_fallback())
+    results.append(check_page_actions())
     results.append(check_config_static())
     results.append(check_cursor())
     results.append(check_xlsx())

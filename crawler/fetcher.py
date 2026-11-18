@@ -19,7 +19,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Optional, Union
+from typing import Any, Dict, Optional, Sequence, Union
 from urllib.parse import urljoin, urlparse
 from urllib.robotparser import RobotFileParser
 
@@ -226,6 +226,10 @@ class Fetcher:
         """抓一个 URL。失败抛 FetchError，调用方决定是跳过还是终止。"""
         return self.request(url)
 
+    def get_detail(self, url: str) -> Response:
+        """抓详情页：渲染后执行 detail_actions，而不是列表页的 actions。"""
+        return self.request(url, phase="detail")
+
     def request(
         self,
         url: str,
@@ -233,11 +237,14 @@ class Fetcher:
         method: str = "GET",
         json_body: Optional[Dict[str, Any]] = None,
         form: Optional[Dict[str, Any]] = None,
+        phase: str = "list",
     ) -> Response:
         """按站点配置发请求；POST 支持 JSON 或表单请求体。
 
         浏览器渲染只对 GET 有意义；POST 与 render 同时出现时在加载配置阶段
         就会被拦下，这里再兜一层，避免调用方绕开配置直接调用。
+        ``phase`` 决定渲染后跑哪组页面动作：列表页用 actions，详情页用
+        detail_actions。
         """
         verb = str(method or "GET").strip().upper()
         if verb not in ("GET", "POST"):
@@ -250,7 +257,12 @@ class Fetcher:
                 if self.respect_robots and not self._allowed(url):
                     raise FetchError(f"robots.txt 不允许抓取：{url}")
                 self._throttle(url)
-                return self._get_rendered(url)
+                actions = (
+                    self.site.detail_actions
+                    if str(phase).lower() == "detail"
+                    else self.site.actions
+                )
+                return self._get_rendered(url, actions=actions)
         return self._get_static(
             url, method=verb, json_body=json_body, form=form
         )
@@ -877,7 +889,7 @@ class Fetcher:
             timeout=max(10.0, float(self.site.timeout)),
         )
 
-    def _get_rendered(self, url: str) -> Response:
+    def _get_rendered(self, url: str, actions: Sequence[Any] = ()) -> Response:
         try:
             self._ensure_page()
         except BrowserError as exc:
@@ -891,6 +903,7 @@ class Fetcher:
                 timeout=float(self.site.timeout),
                 wait_selector=self.site.wait_selector or "",
                 render_wait=self.site.render_wait,
+                actions=actions,
             )
         except BrowserTimeout as exc:
             raise FetchError(f"浏览器渲染超时 {url}：{exc}") from exc
