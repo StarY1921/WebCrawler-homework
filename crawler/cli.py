@@ -397,6 +397,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="告警条件：any=任一异常（默认），fail=失败或任务缺失，"
         "stale=超期未运行，missing=计划任务不存在，never=不发",
     )
+    tasks.add_argument(
+        "--create-task", action="store_true",
+        help="把这次巡检注册成每日 Windows 计划任务（需要同时给 --webhook）",
+    )
+    tasks.add_argument(
+        "--task-time", default="09:00", help="巡检任务每天运行时间（默认 09:00）"
+    )
+    tasks.add_argument(
+        "--task-title", default="任务巡检", help="巡检任务显示名称（默认「任务巡检」）"
+    )
     tasks.add_argument("-c", "--config", **_COMMON_AFTER)
     tasks.add_argument("-v", "--verbose", action="store_true", default=argparse.SUPPRESS)
 
@@ -611,6 +621,45 @@ def _cmd_tasks(args: argparse.Namespace) -> int:
     base_dir = state_base_dir(Path(str(args.config)))
     tasks = load_scheduled_tasks(base_dir)
     webhook = str(getattr(args, "webhook", "") or "").strip()
+    mode = str(getattr(args, "alert_on", "any") or "any")
+
+    if getattr(args, "create_task", False):
+        if not webhook:
+            print(
+                "--create-task 需要同时给 --webhook，否则无人值守时看不到巡检结果",
+                file=sys.stderr,
+            )
+            return 2
+        from .scheduler import TASK_PREFIX, create_task
+
+        title = str(getattr(args, "task_title", "") or "任务巡检").strip()[:60]
+        task_time = str(getattr(args, "task_time", "09:00") or "09:00").strip()
+        task = {
+            "name": title,
+            "site": "",
+            "kind": "health",
+            "format": "both",
+            "frequency": "daily",
+            "time": task_time,
+            "webhook": webhook,
+            "alert_on": mode,
+            "task_name": TASK_PREFIX + "health_patrol",
+        }
+        ok, message = create_task(
+            task,
+            executable=sys.executable,
+            frozen=bool(getattr(sys, "frozen", False)),
+            working_dir=str(base_dir),
+            sites={},
+        )
+        if not ok:
+            print(f"创建巡检任务失败：{message}", file=sys.stderr)
+            return 1
+        print(
+            f"已创建每日巡检任务：{title}（每天 {task_time}，"
+            f"Webhook 告警条件 {mode}）"
+        )
+
     registered = list_task_names() if (
         getattr(args, "check_system", False) or webhook
     ) else None
@@ -631,7 +680,6 @@ def _cmd_tasks(args: argparse.Namespace) -> int:
             print("提示：加 --check-system 可核对 Windows 计划任务是否还在。")
     if not webhook:
         return 0
-    mode = str(getattr(args, "alert_on", "any") or "any")
     if not should_alert_tasks(rows, mode):
         print("任务健康正常，未发送告警。")
         return 0

@@ -29,15 +29,18 @@ FREQUENCY_LABELS = {
     "hourly": "每小时",
 }
 
-# 任务类型：抓取 / 只用登录态保活 / 补跑失败清单
-TASK_KINDS = ("crawl", "refresh", "retry")
+# 任务类型：抓取 / 只用登录态保活 / 补跑失败清单 / 任务健康巡检
+TASK_KINDS = ("crawl", "refresh", "retry", "health")
 TASK_KIND_LABELS = {
     "crawl": "抓取",
     "refresh": "保活登录态",
     "retry": "补跑失败项",
+    "health": "任务巡检",
 }
 MIN_INTERVAL_HOURS = 1
 MAX_INTERVAL_HOURS = 23
+# 巡检任务用任务健康自己的告警条件（any/fail/stale/missing/never）
+HEALTH_ALERT_MODES = ("any", "fail", "stale", "missing", "never")
 # 每小时任务的重复时长：Task Scheduler 不接受无限时长，给 10 年
 HOURLY_REPEAT_DAYS = 3650
 
@@ -139,23 +142,28 @@ def validate_task(task: Dict[str, Any], sites: Dict[str, Any]) -> List[str]:
         errors.append("任务名称不能超过 60 个字符")
 
     site_key = str(task.get("site", "") or "").strip()
-    site = sites.get(site_key)
-    if site is None:
-        errors.append(f"站点不存在：{site_key}")
-    elif kind == "crawl":
-        keyword = str(task.get("keyword", "") or "").strip()
-        if bool(getattr(site, "needs_keyword", False)) and not keyword:
-            errors.append(f"站点 {site_key} 需要关键词")
-    elif kind == "refresh":
-        if not str(task.get("storage_state", "") or "").strip() and not getattr(
-            site, "storage_state", None
-        ):
-            errors.append(
-                "保活任务需要登录态：请在任务里选择登录态文件，或先在站点配置 storage_state"
-            )
-    elif kind == "retry":
-        if not getattr(site, "unique_by", None):
-            errors.append("补跑任务需要站点配置 unique_by，否则无法安全回写")
+    if kind == "health":
+        # 巡检任务不绑定站点：只查运行历史和系统计划任务，结果走 Webhook
+        if not str(task.get("webhook", "") or "").strip():
+            errors.append("任务巡检需要 Webhook 地址，否则无人值守时看不到结果")
+    else:
+        site = sites.get(site_key)
+        if site is None:
+            errors.append(f"站点不存在：{site_key}")
+        elif kind == "crawl":
+            keyword = str(task.get("keyword", "") or "").strip()
+            if bool(getattr(site, "needs_keyword", False)) and not keyword:
+                errors.append(f"站点 {site_key} 需要关键词")
+        elif kind == "refresh":
+            if not str(task.get("storage_state", "") or "").strip() and not getattr(
+                site, "storage_state", None
+            ):
+                errors.append(
+                    "保活任务需要登录态：请在任务里选择登录态文件，或先在站点配置 storage_state"
+                )
+        elif kind == "retry":
+            if not getattr(site, "unique_by", None):
+                errors.append("补跑任务需要站点配置 unique_by，否则无法安全回写")
 
     if kind == "crawl":
         try:
@@ -207,7 +215,8 @@ def validate_task(task: Dict[str, Any], sites: Dict[str, Any]) -> List[str]:
     if webhook and not webhook.lower().startswith(("http://", "https://")):
         errors.append("Webhook 必须以 http:// 或 https:// 开头")
     alert_on = str(task.get("alert_on", "fail") or "fail").strip().lower()
-    if alert_on not in ALERT_MODES:
+    allowed_modes = HEALTH_ALERT_MODES if kind == "health" else ALERT_MODES
+    if alert_on not in allowed_modes:
         errors.append(f"告警条件不支持：{alert_on}")
 
     task_name = str(task.get("task_name", "") or "").strip()
@@ -281,6 +290,15 @@ def build_cli_arguments(task: Dict[str, Any]) -> List[str]:
             items.extend(["--task-name", name])
         return items
 
+    if kind == "health":
+        args: List[str] = ["tasks", "--check-system"]
+        webhook = str(task.get("webhook", "") or "").strip()
+        if webhook:
+            args.extend([
+                "--webhook", webhook,
+                "--alert-on", str(task.get("alert_on", "any") or "any"),
+            ])
+        return args
     if kind == "refresh":
         args: List[str] = ["refresh", site_key]
         if storage_state:

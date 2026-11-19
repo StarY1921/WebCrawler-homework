@@ -1,8 +1,8 @@
 # 配置化网页爬虫
 
-[![Version](https://img.shields.io/badge/version-1.36.0-D9F24B)](https://github.com/StarY1921/WebCrawler-homework)
+[![Version](https://img.shields.io/badge/version-1.37.0-D9F24B)](https://github.com/StarY1921/WebCrawler-homework)
 [![Python](https://img.shields.io/badge/python-3.9%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![Tests](https://img.shields.io/badge/tests-632%20passed-brightgreen)](tests)
+[![Tests](https://img.shields.io/badge/tests-644%20passed-brightgreen)](tests)
 [![Platform](https://img.shields.io/badge/platform-Windows-0078D4?logo=windows)](https://www.microsoft.com/windows)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -28,8 +28,10 @@
 - 页面动作：`render: true` 的站点可以加 `actions` / `detail_actions`，渲染后先点「加载更多」、滚到底、往搜索框里填字、按 Enter，再取 HTML。写法是一行一条：`click "#more" x3 wait 1.2` / `scroll bottom` / `type "#kw" 猫` / `press Enter` / `wait 1`；找不到元素只记警告、不中断整页，界面站点编辑器的「页面动作」和「详情页动作」两个输入框与 YAML 等价
 - 接口识别：浏览器导出的 HAR 文件或 `probe` 捕获的页面 XHR，都能自动分析出「条目数组 + 字段 + 分页参数 + 请求头 / POST 体」，一键生成 JSON 站点配置；界面站点编辑器也加了「识别接口（XHR）」按钮
 - XPath 选择器：字段与容器都支持 `xpath:` 前缀（如 `xpath://div[@class='item']`），CSS 选不到的结构可以换 XPath；渲染时还能可选合并同源 iframe 与 Shadow DOM 内容
-- 附件下载：站点配置 `download` 后，条目里的 PDF / 图片 / 附件按命名模板存到本地目录，支持大小上下限、同名去重与覆盖开关
+- 附件下载：站点配置 `download` 后，条目里的 PDF / 图片 / 附件按命名模板存到本地目录，支持大小上下限、同名去重、覆盖开关、并发下载与断点续传
 - 抗封禁加固：`header_preset`（chrome / api / mobile 请求头）、`strict_delay`（同域名全局排队，并发不叠加速率）、`max_consecutive_errors`（连续失败熔断，避免空转）
+- 任务巡检：定时任务类型新增「任务巡检」，每天检查运行历史与系统计划任务，异常时发 Webhook；`tasks --create-task --webhook ...` 一条命令注册
+- CI：GitHub Actions 在 Windows 上跑 ruff + 644 个测试 + 模板校验；打 `v*` tag 自动打包 exe 并发 Release
 - 站点模板市场：内置 8 个可直接运行的模板（练习站 / 搜索 / 视频 / 新闻），界面「站点库 → 模板市场」一键添加，也能把现有站点导出成模板或从文件 / URL 导入
 - 登录接管：自动登录遇到验证码 / 短信 / 扫码时，账号窗口点「人工接管」（或 `accounts login <站点> <账号> --takeover`）打开可见浏览器，由本人完成后把这份账号的 Cookie 加密存下来；不识别、不绕过验证码
 - 运行历史与任务健康：每轮写一条 `data/run-history.jsonl`；`tasks` 命令或界面「定时任务 → 任务健康」看上次运行、条数、失败与超期，可核对 Windows 计划任务是否还在；`tasks --webhook` 可在有异常时发告警，适合每日巡检
@@ -52,13 +54,13 @@
 - 可选：代理池按请求轮换、UA 池按请求随机切换（默认关闭，仍受 robots 与限速约束）
 - 成品只有约 22 MB：点选与 JS 渲染直接使用系统 Edge / Chrome 的 DevTools 协议，不再附带 Playwright 与它自带的 Node（旧版这一项约 106 MB）
 - 失败重跑：列表页 / 详情页失败都会记进 `<输出前缀>.failures.sqlite3`，之后 `retry` 或界面「重跑失败项」只补这些页；详情页补全后按 `unique_by` 更新原行，列表页只追加新条目、不覆盖已有详情字段；`retry --mysql` 可同时回写 MySQL
-- 定时任务类型：除「抓取」外还能建「保活登录态」和「补跑失败项」任务，计划任务列表会标注类型，避免每天白跑一轮抓取
+- 定时任务类型：除「抓取」外还能建「保活登录态」「补跑失败项」和「任务巡检」任务，计划任务列表会标注类型，避免每天白跑一轮抓取；巡检任务每天检查运行历史与系统计划任务，正常时不打扰、异常时才发 Webhook
 - 登录态复用：`login` 命令打开真实浏览器，由人完成登录 / 验证码后保存 `storage_state`；之后 HTTP 抓取与 JS 渲染都自动复用。登录态用 Windows DPAPI 加密落盘，右侧「登录态」看板可看状态 / 有效期，还能打开 Cookie 明细（默认打码）、一键刷新或清除
 - 多账号与保底：一个站点可导入多个 Cookie / 登录态 / 账号密码，运行时按主账号 → 备用账号 → 匿名选择；请求遇到 401 / 403 或跳登录页会切下一个账号重试
 - 账号密码自动登录：配置 `login` 选择器后，无验证码的普通表单会自动填表并保存登录态；验证码 / 2FA 一律停下交给人，不破解；需要时可用「人工接管」在可见浏览器里完成后保存
 - 账号文件与登录态都用 Windows DPAPI 加密，密码不回显、不进日志；支持 Cookie 头、storage_state、CSV / JSON 批量导入
 - 界面：保留石墨酸柠 / 冷钢灰配色，卡片改为圆角面板、按钮改为胶囊形，中文用微软雅黑、数字用 Segoe UI，整体更接近网页仪表盘
-- 附带 632 个离线测试，不联网也能验证整条链路
+- 附带 644 个离线测试，不联网也能验证整条链路
 
 ## 目录结构
 
@@ -294,7 +296,7 @@ python -m crawler --version
 | `cookies` | 查看登录态里的全部 Cookie：默认打码；`--show-values` 显示明文，`--json` 输出结构化结果 |
 | `accounts` | 账号库：`list` / `import` / `use` / `remove` / `login`；支持 Cookie、storage_state、账号密码与 CSV/JSON 批量导入 |
 | `accounts login --takeover` | 自动登录遇到验证码 / 2FA 时打开可见浏览器，由你完成后把登录态存进该账号 |
-| `tasks` | 定时任务健康：上次运行、条数、失败与超期；`--check-system` 核对系统任务、`--json` 输出、`--webhook` 发告警 |
+| `tasks` | 定时任务健康：上次运行、条数、失败与超期；`--check-system` 核对系统任务、`--json` 输出、`--webhook` 发告警；`--create-task --webhook ...` 注册每日巡检任务 |
 | `api` | 启动本地 HTTP API（默认 `127.0.0.1:8799`）；`--port` / `--print-token`，见「本地 API」 |
 | `config` | 站点配置迁移：`config export <文件>` / `config import <文件> [--keep-existing\|--replace]` |
 | `har` | 从浏览器 HAR 导入：分析 JSON 接口并生成站点配置（`--filter` / `--write` / `--out` / `--pages`） |
@@ -520,7 +522,8 @@ localStorage 加密存回账号，之后的抓取和定时任务直接用它。�
 详细模式的「定时任务」按钮或 `Ctrl+K` 命令面板可以打开任务面板：
 
 - 选择站点、关键词、页数、详情并发、输出格式与输出前缀；
-- **任务类型**：抓取 / 保活登录态（只访问一次站点续期 Cookie）/ 补跑失败项；
+- **任务类型**：抓取 / 保活登录态（只访问一次站点续期 Cookie）/ 补跑失败项 /
+  任务巡检（每天检查运行历史与系统计划任务，异常时才发 Webhook）；
   后两种不需要关键词与页数，计划任务列表会在名称后标注类型；
 - 设置频率与时间：
   - 每天 / 每周（选星期）/ 每月（选 1–31 号，可写多个，如 `1,15`）/ 每 N 小时（1–23，带起始时间）；
@@ -935,7 +938,7 @@ JSON 源可以直接在站点表单里编辑：数据源切到「JSON 接口」�
 | `header_preset` | `none` | 请求头预设：`none` / `chrome` / `api` / `mobile`；仍可叠加自定义 `headers` |
 | `strict_delay` | `false` | `true` 时同域名全局排队，并发线程也按 `delay` 依次放行 |
 | `max_consecutive_errors` | `8` | 连续 N 次页面失败就熔断结束本轮，避免站点不可用时空转 |
-| `download` | 无 | 附件下载：`{url_from, dir?, name?, ext?, max_size?, min_size?, overwrite?}`，`url_from` 必须是字段名 |
+| `download` | 无 | 附件下载：`{url_from, dir?, name?, ext?, max_size?, min_size?, overwrite?, concurrency?}`，`url_from` 必须是字段名；`concurrency` 1–4 |
 | `storage_state` | 无 | 登录态文件（Playwright JSON 结构：`cookies` + `origins.localStorage`）。`login` 生成的文件已 DPAPI 加密；HTTP 取 Cookie，render 连 localStorage 一起恢复。默认自动找 `data/<站点>.storage.json` |
 | `login` | 无 | 账号密码自动登录：`{url, username, password, submit?, success?, captcha?}`；检测到验证码 / 2FA 会停止，交回人工登录 |
 | `encoding` | 自动 | 强制编码，如 `gbk` |
@@ -1070,10 +1073,12 @@ XPath 结果可以是元素，也可以是 `text()` / 属性字符串；`attr: h
       max_size: 20480           # KB，单个文件上限（默认 20 MB）
       min_size: 1024            # 小于该字节数跳过（可选）
       overwrite: false          # 同名文件默认加 _2 后缀
+      concurrency: 2            # 并发下载 1–4（默认 1），失败重跑按 Range 续传
 ```
 
-下载走与抓取相同的登录态 / 代理 / UA 与限速，并遵守 robots；失败只记统计，不影响条目落盘。
-运行摘要会多一行「附件下载 N 个（X MB）· 失败 M」。
+下载走与抓取相同的登录态 / 代理 / UA 与限速，并遵守 robots；写入用 `.part`
+中转，中断后下次运行能按 HTTP Range 续传；失败只记统计，不影响条目落盘。
+运行摘要会多一行「附件下载 N 个（X MB）· 续传 M · 失败 K」。
 
 ## 接口识别：HAR 导入与 probe
 
@@ -1407,12 +1412,13 @@ python -m unittest discover -s tests -t . -v
 - `test_har.py`：JSON 结构推断、HAR 解析、请求头过滤、页码模板、站点生成与 CLI 写回
 - `test_advanced.py`：XPath 取值 / 容器 / 翻页、iframe / Shadow JS、附件下载与命名、熔断、请求头预设、编辑器往返
 - `test_templates.py`：模板加载 / 覆盖 / 过滤、添加与导出、导入文件、CLI 与 GUI 流程
+- `test_patrol_download.py`：附件并发下载与断点续传、任务巡检任务的创建 / 校验 / 命令拼装、CI 与发布工作流 YAML 结构
 - `test_mysql.py`：MySQL upsert（`ON DUPLICATE KEY UPDATE`）与无唯一键回退
 
 ### 系统体检
 
 ```powershell
-python tools\health_check.py            # 打包版、干净目录、12 个预设、登录、账号、动作、接口捕获、HAR 导入、XPath、附件下载、熔断、模板市场、任务健康、配置导出、API 令牌、质量与变更历史、Excel
+python tools\health_check.py            # 打包版、干净目录、12 个预设、登录、账号、动作、接口捕获、HAR 导入、XPath、附件并发下载、熔断、模板市场、任务健康、配置导出、API 令牌、质量与变更历史、Excel
 python tools\health_check.py --scheduler # 额外创建/执行/删除一个真实 Windows 计划任务
 ```
 

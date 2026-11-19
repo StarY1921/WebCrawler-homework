@@ -1,13 +1,13 @@
 # 系统体检报告
 
-- 时间：2026-11-19 21:36
-- 版本：1.36.0
+- 时间：2026-11-19 21:50
+- 版本：1.37.0
 - 打包版：D:\ForUse\use\code\web-crawler\WebCrawler\WebCrawler.exe
 - 结果：**40/40** 项通过（2 项跳过）
 
 | 结果 | 检查项 | 详情 |
 |---|---|---|
-| ✅ | 打包版版本号 | crawler 1.36.0 |
+| ✅ | 打包版版本号 | crawler 1.37.0 |
 | ✅ | 打包版 --smoke | exit=0 |
 | ✅ | 干净目录首次启动 | exit=0 config=True |
 | ⏭️ | 预设 quotes | 域名无法解析（本地 DNS / 上游问题，已跳过） |
@@ -35,7 +35,7 @@
 | ✅ | 接口捕获生成配置 | exit=0 rows=3 |
 | ✅ | HAR 导入识别接口 | exit=0 candidates=1 |
 | ✅ | XPath 选择器 | exit=0 rows=2 |
-| ✅ | 附件下载 | exit=0 saved=True |
+| ✅ | 附件并发下载 | exit=0 files=['sample.pdf', 'sample2.pdf'] |
 | ✅ | 连续失败熔断 | exit=1 |
 | ✅ | 内置模板可加载 | exit=0 templates=8 |
 | ✅ | 模板添加到站点 | exit=0 |

@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt -r requirements-dev.txt
+
+      - name: Byte-compile
+        run: python -m compileall -q crawler tests tools launcher_gui.py
+
+      - name: Ruff
+        run: python -m ruff check crawler tests tools launcher_gui.py
+
+      - name: Unit tests
+        run: python -m unittest discover -s tests -t . -v
+
+      - name: Validate bundled site templates
+        run: python -m crawler templates list --json -c config/sites.yaml > templates.json
+
+      - name: Upload template list
+        uses: actions/upload-artifact@v4
+        with:
+          name: templates-${{ matrix.python-version }}
+          path: templates.json
+          if-no-files-found: ignore

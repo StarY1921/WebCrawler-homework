@@ -95,9 +95,10 @@ fetch('/api/items').then(function (r) { return r.json(); }).then(function () {
         elif self.path.startswith("/files"):
             body = b"""<html><body>
 <div class="item"><span>sample</span><a href="/file/sample.pdf">download</a></div>
+<div class="item"><span>sample2</span><a href="/file/sample2.pdf">download</a></div>
 </body></html>"""
             self.send_response(200)
-        elif self.path.startswith("/file/sample.pdf"):
+        elif self.path.startswith("/file/sample"):
             body = b"%PDF-1.4\n% webcrawler health check\n"
             content_type = "application/pdf"
             self.send_response(200)
@@ -715,6 +716,7 @@ def check_crawl_enhancements() -> list[Result]:
       url_from: file
       dir: "data/files"
       name: "{title}"
+      concurrency: 2
     output: "data/download"
 """,
         )
@@ -725,14 +727,13 @@ def check_crawl_enhancements() -> list[Result]:
             ],
             cwd=download_config.parent.parent,
         )
-        saved = download_config.parent.parent / "data" / "files" / "sample.pdf"
+        files_dir = download_config.parent.parent / "data" / "files"
+        saved = sorted(path.name for path in files_dir.glob("*.pdf")) if files_dir.is_dir() else []
         results.append(
             Result(
-                "附件下载",
-                proc.returncode == 0
-                and saved.is_file()
-                and saved.read_bytes().startswith(b"%PDF"),
-                f"exit={proc.returncode} saved={saved.is_file()}",
+                "附件并发下载",
+                proc.returncode == 0 and saved == ["sample.pdf", "sample2.pdf"],
+                f"exit={proc.returncode} files={saved}",
             )
         )
 

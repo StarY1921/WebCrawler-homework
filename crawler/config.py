@@ -664,6 +664,7 @@ class DownloadRule:
     max_size: int = 20 * 1024 * 1024
     min_size: int = 0
     overwrite: bool = False
+    concurrency: int = 1
 
     @classmethod
     def parse(cls, raw: Any, where: str) -> "DownloadRule":
@@ -671,7 +672,7 @@ class DownloadRule:
             raise ConfigError(f"{where}：应为映射，包含 url_from 和 dir")
         unknown = set(raw) - {
             "url_from", "dir", "directory", "name", "ext",
-            "max_size", "min_size", "overwrite",
+            "max_size", "min_size", "overwrite", "concurrency", "resume",
         }
         if unknown:
             raise ConfigError(f"{where}：不支持的配置项 {sorted(unknown)}")
@@ -706,6 +707,12 @@ class DownloadRule:
         min_size = _size(raw.get("min_size"), 0, "min_size")
         if max_size and min_size and min_size > max_size:
             raise ConfigError(f"{where}：min_size 不能大于 max_size")
+        try:
+            concurrency = int(raw.get("concurrency", 1) or 1)
+        except (TypeError, ValueError):
+            raise ConfigError(f"{where}.concurrency：需要 1–4 的整数") from None
+        if concurrency < 1 or concurrency > 4:
+            raise ConfigError(f"{where}.concurrency：需要在 1–4 之间")
         return cls(
             url_from=url_from.strip(),
             directory=directory.strip(),
@@ -714,6 +721,7 @@ class DownloadRule:
             max_size=max_size,
             min_size=min_size,
             overwrite=_as_bool(raw.get("overwrite", False), f"{where}.overwrite"),
+            concurrency=concurrency,
         )
 
 

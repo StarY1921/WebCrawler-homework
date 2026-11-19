@@ -344,6 +344,12 @@ def _advanced_site_dict(values: Dict[str, Any]) -> Dict[str, Any]:
             kb = 0
         if kb > 0:
             download["max_size"] = kb * 1024
+        try:
+            workers = int(values.get("download_concurrency") or 1)
+        except (TypeError, ValueError):
+            workers = 1
+        if 1 < workers <= 4:
+            download["concurrency"] = workers
         out["download"] = download
     return out
 
@@ -589,6 +595,11 @@ def form_values_from_site(key: str, raw: Dict[str, Any]) -> Dict[str, Any]:
         )
         if isinstance(raw.get("download"), dict)
         else "20480",
+        "download_concurrency": str(
+            (raw.get("download") or {}).get("concurrency") or 1
+        )
+        if isinstance(raw.get("download"), dict)
+        else "1",
     }
 
 
@@ -1414,6 +1425,7 @@ class SiteEditor(tk.Toplevel):
                 "download_name": "",
                 "download_ext": "",
                 "download_max_kb": "20480",
+                "download_concurrency": "1",
             }
 
         # 底部操作栏先占位：表单再长，保存按钮也不会被滚出视野
@@ -1790,6 +1802,12 @@ class SiteEditor(tk.Toplevel):
                 initial["download_max_kb"],
                 "单个文件上限，默认 20480 KB",
             ),
+            (
+                "download_concurrency",
+                "下载并发",
+                initial["download_concurrency"],
+                "1–4，默认 1；失败重跑会按 Range 续传",
+            ),
         ):
             self._entry(extra, key, label, value, hint=hint)
 
@@ -2039,6 +2057,7 @@ class SiteEditor(tk.Toplevel):
             "download_name": val("download_name"),
             "download_ext": val("download_ext"),
             "download_max_kb": val("download_max_kb"),
+            "download_concurrency": val("download_concurrency"),
         }
         site = site_dict_from_form(values, self._base_site)
         return key, site

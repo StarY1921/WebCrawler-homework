@@ -185,6 +185,19 @@ class _FakeFetcher:
             raise FetchError("too big")
         return self.payload, self.content_type, ""
 
+    def download_to(self, url, target, *, max_size=20 * 1024 * 1024, resume=True):
+        self.calls.append(url)
+        if len(self.payload) > max_size:
+            raise FetchError("too big")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(self.payload)
+        return {
+            "size": len(self.payload),
+            "content_type": self.content_type,
+            "disposition": "",
+            "resumed": False,
+        }
+
 
 class DownloaderTest(unittest.TestCase):
     def setUp(self):

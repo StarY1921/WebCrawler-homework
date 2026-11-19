@@ -233,6 +233,74 @@ class Fetcher:
         """抓详情页：渲染后执行 detail_actions，而不是列表页的 actions。"""
         return self.request(url, phase="detail")
 
+    def download_to(
+        self,
+        url: str,
+        target: Path,
+        *,
+        max_size: int = 20 * 1024 * 1024,
+        resume: bool = True,
+        timeout: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """把 URL 下载到 target，支持断点续传（``.part`` + Range）。
+
+        返回 {"size", "content_type", "disposition", "resumed"}；
+        超过 ``max_size`` 抛 FetchError。写入用 ``target.part`` 中转，
+        中途失败留下的 part 下次可以按 Range 续传。
+        """
+        if self.respect_robots and not self._allowed(url):
+            raise FetchError(f"robots.txt 不允许下载：{url}")
+        self._throttle(url)
+        session = self._session_for_thread()
+        part = target.with_name(target.name + ".part")
+        offset = 0
+        if resume and part.is_file():
+            try:
+                offset = part.stat().st_size
+            except OSError:
+                offset = 0
+        headers = dict(self._request_headers() or {})
+        if offset > 0:
+            headers["Range"] = f"bytes={offset}-"
+        timeout_value = max(5.0, float(timeout if timeout is not None else self.site.timeout))
+        try:
+            with session.get(
+                url,
+                timeout=timeout_value,
+                stream=True,
+                headers=headers or None,
+                allow_redirects=True,
+            ) as resp:
+                if resp.status_code >= 400:
+                    raise FetchError(f"下载失败 HTTP {resp.status_code}：{url}")
+                resumed = offset > 0 and resp.status_code == 206
+                mode = "ab" if resumed else "wb"
+                if offset > 0 and not resumed:
+                    offset = 0  # 服务器不支持 Range，从头写
+                total = 0
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with part.open(mode) as handle:
+                    for chunk in resp.iter_content(chunk_size=64 * 1024):
+                        if not chunk:
+                            continue
+                        total += len(chunk)
+                        if max_size and total + offset > max_size:
+                            raise FetchError(
+                                f"文件超过 {max_size // 1024} KB 上限：{url}"
+                            )
+                        handle.write(chunk)
+                part.replace(target)
+                return {
+                    "size": offset + total,
+                    "content_type": str(resp.headers.get("Content-Type", "") or ""),
+                    "disposition": str(
+                        resp.headers.get("Content-Disposition", "") or ""
+                    ),
+                    "resumed": resumed,
+                }
+        except requests.exceptions.RequestException as exc:
+            raise FetchError(f"下载失败 {url}：{exc}") from exc
+
     def get_bytes(
         self,
         url: str,

@@ -17,9 +17,9 @@
 
 ## 1. 当前基线（2026-11-08）
 
-- 版本：`1.36.0`（2026-11-19）：站点模板市场（8 个内置模板 + 导入 / 导出 +
-  一键添加）；抓取增强保持 1.35.0。
-- 下一版：`1.36.1`（修复与完善）；不兼容改动才升 `2.0.0`。
+- 版本：`1.37.0`（2026-11-19）：附件并发下载与断点续传、定时任务「任务巡检」、
+  CI / Release 工作流；模板市场保持 1.36.0。
+- 下一版：`1.37.1`（修复与完善）；不兼容改动才升 `2.0.0`。
 - 入口：`launcher_gui.py`（统一入口：默认图形界面，`--cli` 命令行）；成品在 `WebCrawler/`。
 - 内核：`crawler/config.py` → `fetcher.py` → `parser.py` → `spider.py` → `pipeline.py` / `storage.py` / `storage_mysql.py`；界面在 `crawler/ui/`，只调用内核 API。
 - B 站：`crawler/bilibili.py` 负责匿名 buvid 获取与风控识别，`Fetcher` 在首次请求
@@ -67,6 +67,15 @@
   requires / site）与加载 / 过滤 / 安装 / 导入导出；内置模板在
   `assets/templates/*.yaml`，用户模板在 `data/templates/`（同名覆盖）；
   界面 `crawler/ui/template_market.py`，入口在站点库头部「模板市场」。
+- 附件下载：`crawler/download.py` 的 `Downloader(concurrency=1..4)` 用线程池
+  并行下载，路径预订 + 唯一后缀避免同名覆盖；`Fetcher.download_to` 写 `.part`
+  并按 `Range` 续传（206 追加 / 200 重写），摘要里 `download_resumed` 记录续传数。
+- 任务巡检：`scheduler.TASK_KINDS` 多了 `health`（`tasks --create-task --webhook`，
+  界面任务类型同名），巡检任务没有站点，跑的是 `tasks --check-system --webhook`；
+  告警条件在 `HEALTH_ALERT_MODES`，不要和抓取任务的 `alert_on` 混用。
+- CI：`.github/workflows/ci.yml`（ruff + 644 测试 + 模板校验）与
+  `release.yml`（`v*` tag 打 exe 发 Release）；工作流结构有测试兜底
+  （`tests/test_patrol_download.py`）。
 - 一句话建任务：`crawler/task_intent.py` 用本地规则解析频率 / 时间 / 站点 / 关键词 / 告警，
   `crawler/ui/task_confirm.py` 负责预填确认；创建仍走 `crawler/scheduler.py`，不调用大模型。
 - 一键抓：`crawler/ui/quick_crawl.py` 负责 URL 输入、自动识别与候选选择；识别逻辑复用
@@ -1471,6 +1480,54 @@
   - 没有在线模板仓库 / 版本号与更新检查，分享靠文件或 URL；
   - 模板不能参数化默认关键词（`requires` 只是提示，运行时仍要填）；
   - 界面只能一个个添加，没有批量选择多个模板。
+
+### 2026-11-19 · 下载并发 / 任务巡检 / CI（1.37.0）
+
+- **目标**：负责人说「继续优化」。挑三件对无人值守最有用的：附件大时下载慢、
+  定时任务出问题没人知道、仓库缺自动化。
+- **做了什么**：
+  - `crawler/download.py` 重写为并发下载器：`Downloader(concurrency=1..4)`，
+    线程池拉附件，`_reserve_path` / `_release_path` 预订目标路径，同名冲突换
+    `-2`、`-3` 后缀（预订在锁内做，避免两个线程算出同一后缀）；
+    `_maybe_fix_ext` 按 `Content-Type` 补后缀，也走同一把锁 + 唯一后缀循环。
+  - `Fetcher.download_to`：先写 `<目标>.part`，已有 part 就带 `Range` 续传，
+    206 追加、200 重写；仍受 robots / 限速 / 请求头约束。
+  - `Stats` 增加 `downloads / download_errors / download_bytes /
+    download_resumed`，`run()` 结束时关掉下载器并汇总，
+    界面在 `_on_done` 打一行「附件下载 N 个（X MB）· 续传 M · 失败 K」。
+  - `scheduler.TASK_KINDS` 加 `health`（中文「任务巡检」）：`build_cli_arguments`
+    生成 `tasks --check-system [--webhook ... --alert-on ...]`，
+    `validate_task` 单分支校验（要 webhook、不要站点），`with_source` 照常
+    带 `--run-source scheduled --task-name`；CLI `tasks --create-task`
+    （`--task-time` 默认 09:00、`--task-title` 默认「任务巡检」）。
+    界面 `schedule_dialog` 任务类型下拉多一项，选到巡检就隐藏站点 /
+    关键词那些与它无关的字段。
+  - `.github/workflows/ci.yml`（windows-latest / py3.12：compileall、ruff、
+    全量测试、`templates list --json`、上传 artifact）与 `release.yml`
+    （`v*` tag → `build_exe.ps1` → `softprops/action-gh-release` 传 exe）。
+  - 测试 `tests/test_patrol_download.py`：并发不串名、续传计数、巡检任务的
+    创建 / 校验 / 命令拼装、两个工作流 YAML 结构；`test_advanced._FakeFetcher`
+    补 `download_to`。
+- **关键决定**：
+  - 并发上限仍是 4，且沿用手动参数而不是自动探测——站点限速与并发是两套约束，
+    盲目自动加并发容易触发风控。
+  - 续传用 `.part` + `Range`，不引入断点目录或数据库：失败重跑天然续上，
+    也不需要额外清理状态。
+  - `health` 任务复用 `tasks --check-system`，不新写一套巡检逻辑，
+    CLI / 界面 / 计划任务三条路径共用同一个出口。
+  - CI 只跑离线测试，外部站点一律进体检脚本（`tools/health_check.py`），
+    避免 CI 因上游抖动红掉。
+- **验证**：
+  - 644 个离线测试通过（新增 12 个）；ruff 全绿；源码与打包版 `--smoke` 为 0。
+  - 打包版 `--cli --version` 输出 `1.37.0`；`tasks --create-task --webhook ...`
+    在真实 Windows 计划任务里注册成功并删除干净。
+  - 体检 42 项：40 通过、2 个外网预设 DNS 跳过；新增「附件并发下载」检查
+    实际下载两个文件；模板相关检查仍通过。
+  - 附件实测：`sample.pdf` / `sample2.pdf` 并发落盘，中断后重跑摘要出现「续传 1」。
+- **未决 / 下次入口**：
+  - 没有在线模板仓库、数据看板与质量趋势图；
+  - 巡检只报异常，没有「连续 N 天异常才升级」的抑制；
+  - Release 工作流还没配代码签名，SmartScreen 仍会提示未知发布者。
 
 ### 条目模板
 

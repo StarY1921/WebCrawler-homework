@@ -59,6 +59,7 @@ class Stats:
     downloads: int = 0      # 成功下载的附件数
     download_errors: int = 0  # 附件下载失败数
     download_bytes: int = 0   # 附件总字节数
+    download_resumed: int = 0  # 断点续传成功的附件数
     aborted: bool = False     # 是否因为连续失败被熔断
     abort_reason: str = ""
 
@@ -212,10 +213,16 @@ class Spider:
             if executor is not None:
                 # 已提交的详情请求可能还在路上；等它们收尾再让调用方关闭 Fetcher。
                 executor.shutdown(wait=True)
+            if self.downloader is not None:
+                try:
+                    self.downloader.close()
+                except Exception:  # noqa: BLE001 - 下载收尾失败不影响已抓数据
+                    self.logger.debug("关闭下载器失败", exc_info=True)
         if self.downloader is not None:
             self.stats.downloads = int(getattr(self.downloader, "saved", 0))
             self.stats.download_errors = int(getattr(self.downloader, "failed", 0))
             self.stats.download_bytes = int(getattr(self.downloader, "bytes", 0))
+            self.stats.download_resumed = int(getattr(self.downloader, "resumed", 0))
         if self.stats.skipped_details:
             self.logger.info(
                 "跳过 %d 条已存在的详情页（唯一键命中，未重复请求）",

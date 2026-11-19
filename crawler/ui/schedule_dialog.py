@@ -56,6 +56,7 @@ _KIND_OPTIONS = (
     ("抓取", "crawl"),
     ("保活登录态", "refresh"),
     ("补跑失败项", "retry"),
+    ("任务巡检", "health"),
 )
 _FREQ_OPTIONS = (
     ("每天", "daily"),
@@ -514,8 +515,10 @@ class SchedulerDialog(tk.Toplevel):
     # ------------------------------------------------------------------
 
     def _build_task(self) -> Optional[Dict[str, Any]]:
-        site_key = self._selected_site_key()
-        name = self._name_var.get().strip() or f"{site_key} 定时任务"
+        kind = _value_of(_KIND_OPTIONS, self._kind_var.get())
+        site_key = "" if kind == "health" else self._selected_site_key()
+        default_name = "任务巡检" if kind == "health" else f"{site_key} 定时任务"
+        name = self._name_var.get().strip() or default_name
         try:
             pages = int(self._pages_var.get().strip() or 0)
         except ValueError:
@@ -524,7 +527,7 @@ class SchedulerDialog(tk.Toplevel):
         task = {
             "name": name,
             "site": site_key,
-            "kind": _value_of(_KIND_OPTIONS, self._kind_var.get()),
+            "kind": kind,
             "keyword": self._keyword_var.get().strip(),
             "max_pages": max(0, pages),
             "concurrency": int(self._concurrency_var.get() or 1),
@@ -550,13 +553,15 @@ class SchedulerDialog(tk.Toplevel):
             task["id"] = old.get("id", "")
             task["task_name"] = old.get("task_name", "")
         else:
-            task["id"] = (
-                f"{site_key}_{time.strftime('%Y%m%d_%H%M%S')}"
-            ).replace("-", "_")
+            prefix = "health" if kind == "health" else site_key
+            task["id"] = (f"{prefix}_{time.strftime('%Y%m%d_%H%M%S')}").replace(
+                "-", "_"
+            )
             task["task_name"] = sched.TASK_PREFIX + task["id"]
 
-        # 变量 / 登录态：新任务取当前界面值；编辑同一站点时保留任务里已存的值
-        if self._task_extras is not None:
+        # 变量 / 登录态：新任务取当前界面值；编辑同一站点时保留任务里已存的值。
+        # 巡检任务不绑定站点，不需要这些附加参数。
+        if kind != "health" and site_key and self._task_extras is not None:
             extras = dict(self._task_extras(site_key) or {})
             if self._current is not None:
                 old = self._tasks[self._current]
