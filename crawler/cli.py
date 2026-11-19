@@ -40,7 +40,7 @@ from .accounts import (
     set_primary,
     state_path,
 )
-from .config import AppConfig, ConfigError, SiteConfig, load_config
+from .config import AppConfig, ConfigError, ExtractRule, SiteConfig, SitemapRule, load_config
 from .config_check import (
     format_report_text as format_config_report,
     inspect_config,
@@ -194,6 +194,14 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--auto-dedupe", action="store_true",
         help="有 unique_by 的站点额外写一份 SQLite，跨次运行跳过已抓条目",
+    )
+    run.add_argument(
+        "--sitemap", metavar="URL",
+        help="实验：临时改用 sitemap 模式，把它列出的每个网址当一页抽取",
+    )
+    run.add_argument(
+        "--extract", action="store_true",
+        help="实验：给每条数据补 _text（正文）与 _markdown 两列，适合喂给大模型",
     )
     run.add_argument("--webhook", help="运行结束发送告警的 Webhook 地址")
     run.add_argument(
@@ -1752,6 +1760,22 @@ def _cmd_run(site: SiteConfig, args: argparse.Namespace) -> int:
 
     if args.no_robots:
         logger.warning("已关闭 robots.txt 检查，请确认你有权抓取该站点")
+
+    # 实验功能（1.38.0）：命令行临时开 sitemap / 正文提取，不用改 YAML
+    sitemap_url = str(getattr(args, "sitemap", "") or "").strip()
+    if sitemap_url:
+        try:
+            site.sitemap = SitemapRule.parse(sitemap_url, f"站点 {site.key}.sitemap")
+        except ConfigError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        logger.info(
+            "sitemap 模式：%s（最多 %d 页，max_pages 在此模式下不生效）",
+            sitemap_url, site.sitemap.max_urls,
+        )
+    if getattr(args, "extract", False):
+        site.extract = ExtractRule()
+        logger.info("正文提取已开启：输出会多出 _text 与 _markdown 两列")
 
     formats = with_auto_dedupe(
         [args.format], site.unique_by, bool(args.auto_dedupe)

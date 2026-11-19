@@ -1,8 +1,8 @@
 # 配置化网页爬虫
 
-[![Version](https://img.shields.io/badge/version-1.37.1-D9F24B)](https://github.com/StarY1921/WebCrawler-homework)
+[![Version](https://img.shields.io/badge/version-1.38.0-D9F24B)](https://github.com/StarY1921/WebCrawler-homework)
 [![Python](https://img.shields.io/badge/python-3.9%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![Tests](https://img.shields.io/badge/tests-644%20passed-brightgreen)](tests)
+[![Tests](https://img.shields.io/badge/tests-671%20passed-brightgreen)](tests)
 [![Platform](https://img.shields.io/badge/platform-Windows-0078D4?logo=windows)](https://www.microsoft.com/windows)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -31,7 +31,8 @@
 - 附件下载：站点配置 `download` 后，条目里的 PDF / 图片 / 附件按命名模板存到本地目录，支持大小上下限、同名去重、覆盖开关、并发下载与断点续传
 - 抗封禁加固：`header_preset`（chrome / api / mobile 请求头）、`strict_delay`（同域名全局排队，并发不叠加速率）、`max_consecutive_errors`（连续失败熔断，避免空转）
 - 任务巡检：定时任务类型新增「任务巡检」，每天检查运行历史与系统计划任务，异常时发 Webhook；`tasks --create-task --webhook ...` 一条命令注册
-- CI：GitHub Actions 在 Windows 上跑 ruff + 644 个测试 + 模板校验；打 `v*` tag 自动打包 exe 并发 Release；Actions 页可手动「Run workflow」，同一分支的新推送会自动取消上一轮
+- 实验功能（1.38.0）：字段选择器支持 `jsonld:` / `meta:` / `microdata:` 结构化数据；站点可配 `sitemap` 把它列出的每个网址当一页抓；`extract` 给每条数据补 `_text`（正文）与 `_markdown` 两列，适合喂大模型。命令行临时试：`--sitemap URL`、`--extract`
+- CI：GitHub Actions 在 Windows 上跑 ruff + 671 个测试 + 模板校验；打 `v*` tag 自动打包 exe 并发 Release；Actions 页可手动「Run workflow」，同一分支的新推送会自动取消上一轮
 - 站点模板市场：内置 8 个可直接运行的模板（练习站 / 搜索 / 视频 / 新闻），界面「站点库 → 模板市场」一键添加，也能把现有站点导出成模板或从文件 / URL 导入
 - 登录接管：自动登录遇到验证码 / 短信 / 扫码时，账号窗口点「人工接管」（或 `accounts login <站点> <账号> --takeover`）打开可见浏览器，由本人完成后把这份账号的 Cookie 加密存下来；不识别、不绕过验证码
 - 运行历史与任务健康：每轮写一条 `data/run-history.jsonl`；`tasks` 命令或界面「定时任务 → 任务健康」看上次运行、条数、失败与超期，可核对 Windows 计划任务是否还在；`tasks --webhook` 可在有异常时发告警，适合每日巡检
@@ -60,7 +61,7 @@
 - 账号密码自动登录：配置 `login` 选择器后，无验证码的普通表单会自动填表并保存登录态；验证码 / 2FA 一律停下交给人，不破解；需要时可用「人工接管」在可见浏览器里完成后保存
 - 账号文件与登录态都用 Windows DPAPI 加密，密码不回显、不进日志；支持 Cookie 头、storage_state、CSV / JSON 批量导入
 - 界面：保留石墨酸柠 / 冷钢灰配色，卡片改为圆角面板、按钮改为胶囊形，中文用微软雅黑、数字用 Segoe UI，整体更接近网页仪表盘
-- 附带 644 个离线测试，不联网也能验证整条链路
+- 附带 671 个离线测试，不联网也能验证整条链路
 
 ## 目录结构
 
@@ -1156,6 +1157,59 @@ my_api:
 `base64` 压缩响应、非 JSON 响应都会跳过。需要点击才发请求的页面，先用 HAR
 方式（在浏览器里点一遍再导出）最稳。
 
+## 实验功能（1.38.0）
+
+三个还在验证阶段的能力，默认都不开；配置写错会在启动时报错，不会静默失效。
+接口与落盘格式可能在后续版本调整，正式使用前建议先小规模试跑。
+
+### 结构化字段源：`jsonld:` / `meta:` / `microdata:`
+
+字段选择器除了 CSS 与 XPath，还能直接读页面级结构化数据（很多站点为了 SEO 都会写）：
+
+| 写法 | 取什么 | 例子 |
+|---|---|---|
+| `jsonld:headline` | JSON-LD 点路径，数字段表示数组下标 | `jsonld:author.name`、`jsonld:@graph.0.name` |
+| `meta:og:title` | `<meta property / name / itemprop>` 的 content | `meta:description`、`meta:og:image` |
+| `microdata:name` | schema.org 微数据的 `itemprop` 值 | `microdata:datePublished` |
+
+- 结构化字段永远按整页找，写在容器字段里也能读到；
+- 相对地址自动补成绝对地址，坏 JSON-LD 直接跳过，不会让整页失败；
+- 配 `multiple: true` 可以把多作者 / 多图片收成列表。
+
+### sitemap 模式：把 sitemap 当页面列表
+
+```yaml
+sitemap:
+  url: https://example.com/sitemap.xml
+  follow_index: true      # 递归跟 sitemapindex（默认 true）
+  max_urls: 200           # 最多抓多少页（默认 200）
+  include: "/post/"       # 只抓地址里含这段的
+  exclude: "/tag/"        # 跳过含这段的（优先于 include）
+```
+
+- 每个 URL 当一页、用 `list` 的容器与字段抽取，**不再翻页**；这种模式下 `max_pages` 不生效，
+  页数上限看 `max_urls`；
+- 支持 `.xml.gz`、GBK 编码与 `sitemapindex` 递归；单个 sitemap 失败只跳过并告警；
+- 配了 `sitemap` 后 `start_urls` 可以省略；
+- 命令行临时试：`python -m crawler run 站点 --sitemap https://example.com/sitemap.xml`
+
+### 正文与 Markdown：给大模型准备的两列
+
+```yaml
+extract:
+  main: true          # 写 _text（正文纯文本）
+  markdown: true      # 再写 _markdown（标题 / 链接 / 列表 / 代码 / 表格）
+  min_chars: 200      # 正文太短的页面不写这两列
+```
+
+- 有 `detail` 时从详情页取，没有 `detail` 时从当前页取（适合「一页一篇」的 sitemap 站点）；
+- 先剔除导航 / 页脚 / 侧栏 / 脚本，再按文本量与标点密度选正文容器；
+- 单条上限：`_text` 20000 字符、`_markdown` 40000 字符，避免把 CSV 撑爆；
+- 命令行临时开：`--extract`。
+
+> 已知限制：站点编辑器还没有这两个配置项的输入框，请在 YAML 里改；用界面打开再保存不会丢掉
+> `sitemap` / `extract`（表单没覆盖的键会原样保留），但界面上看不到它们。
+
 ## 站点模板市场
 
 内置 8 个可直接跑的模板：名言 / 书店练习站（静态页）、GitHub / Stack Overflow /
@@ -1431,12 +1485,13 @@ python -m unittest discover -s tests -t . -v
 - `test_advanced.py`：XPath 取值 / 容器 / 翻页、iframe / Shadow JS、附件下载与命名、熔断、请求头预设、编辑器往返
 - `test_templates.py`：模板加载 / 覆盖 / 过滤、添加与导出、导入文件、CLI 与 GUI 流程
 - `test_patrol_download.py`：附件并发下载与断点续传、任务巡检任务的创建 / 校验 / 命令拼装、CI 与发布工作流 YAML 结构
+- `test_experimental.py`：结构化字段（JSON-LD / meta / 微数据）、正文与 Markdown 提取、sitemap 解析与递归、sitemap 模式抓取、CLI 开关
 - `test_mysql.py`：MySQL upsert（`ON DUPLICATE KEY UPDATE`）与无唯一键回退
 
 ### 系统体检
 
 ```powershell
-python tools\health_check.py            # 打包版、干净目录、12 个预设、登录、账号、动作、接口捕获、HAR 导入、XPath、附件并发下载、熔断、模板市场、任务健康、配置导出、API 令牌、质量与变更历史、Excel
+python tools\health_check.py            # 打包版、干净目录、12 个预设、登录、账号、动作、接口捕获、HAR 导入、XPath、附件并发下载、熔断、实验功能、模板市场、任务健康、配置导出、API 令牌、质量与变更历史、Excel
 python tools\health_check.py --scheduler # 额外创建/执行/删除一个真实 Windows 计划任务
 ```
 

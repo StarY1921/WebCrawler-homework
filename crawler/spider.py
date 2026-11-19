@@ -33,6 +33,8 @@ from .parser import (
 )
 from .snapshot import item_key, item_values
 from .urlfill import fill_object, fill_text, fill_url, merge_variables
+from .readable import page_content
+from .sitemap import collect as collect_sitemap
 
 
 class StopCrawl(Exception):
@@ -198,10 +200,16 @@ class Spider:
         self._executor = executor
         try:
             try:
-                for start_url in self.site.start_urls:
+                if self.site.sitemap is not None:
+                    # sitemap 模式：页面列表来自 sitemap，不需要 start_urls
                     if self.should_stop():
                         raise StopCrawl()
-                    self._crawl(self._fill_vars(self._fill_keyword(start_url)))
+                    self._crawl_sitemap()
+                else:
+                    for start_url in self.site.start_urls:
+                        if self.should_stop():
+                            raise StopCrawl()
+                        self._crawl(self._fill_vars(self._fill_keyword(start_url)))
             except StopCrawl:
                 self.logger.info("提前结束（达到上限或收到停止指令）")
             except CrawlAborted as exc:
@@ -312,6 +320,9 @@ class Spider:
     # ------------------------------------------------------------------
 
     def _crawl(self, start_url: str) -> None:
+        if self.site.sitemap is not None:
+            self._crawl_sitemap()
+            return
         rule = self.site.request
         body_paged = rule is not None and rule.has_placeholder("page")
         body_cursor = rule is not None and rule.has_placeholder("cursor")
@@ -413,6 +424,10 @@ class Spider:
             else:
                 soup = make_soup(resp.text)
                 rows = extract_items(soup, self.site, resp.url)
+                if self.site.extract is not None and self.site.detail is None:
+                    # 没有详情页时，正文就从当前列表页取（适合「每页一篇」）
+                    for row in rows:
+                        self._attach_content(row, soup, resp.url)
                 if paged:
                     # 搜索类页面常用 ?page=N；按钮型“下一页”取不到 href 时也能翻
                     next_url = (
@@ -446,6 +461,99 @@ class Spider:
 
         if url and pages >= self.site.max_pages:
             self.logger.info("达到 max_pages=%d，停止翻页", self.site.max_pages)
+
+    # ------------------------------------------------------------------
+    # sitemap 模式与正文提取（实验功能，1.38.0）
+    # ------------------------------------------------------------------
+
+    def _crawl_sitemap(self) -> None:
+        """sitemap 模式：把它列出的每个网址当一页抽条目，不走翻页。
+
+        适合「一篇一个 URL」的站点（博客、文档、新闻）。页数上限看
+        ``sitemap.max_urls``，``max_pages`` 在这种模式下不参与。
+        """
+        rule = self.site.sitemap
+        if rule is None:
+            return
+        fetch_bytes = getattr(self.fetcher, "get_bytes", None)
+        if fetch_bytes is None:
+            self.logger.warning("抓取器不支持 get_bytes，sitemap 模式跳过")
+            return
+
+        def fetch(url: str) -> bytes:
+            data = fetch_bytes(url, max_size=8 * 1024 * 1024)
+            # Fetcher.get_bytes 返回 (正文, Content-Type, 最终地址)，这里只要正文
+            if isinstance(data, tuple):
+                data = data[0]
+            return data
+
+        urls = collect_sitemap(
+            fetch,
+            rule.url,
+            follow_index=rule.follow_index,
+            max_urls=rule.max_urls,
+            include=rule.include,
+            exclude=rule.exclude,
+            logger=self.logger,
+        )
+        if not urls:
+            self.logger.warning("sitemap 没有可用页面：%s", rule.url)
+            self._report_page_error("list", rule.url, "sitemap 没有可用页面")
+            return
+        self.logger.info("sitemap 共 %d 个页面，开始逐一抽取", len(urls))
+
+        pages = 0
+        for url in urls:
+            if self.should_stop():
+                raise StopCrawl()
+            if self._abort_reason:
+                raise CrawlAborted(self._abort_reason)
+            self._wait_if_paused()
+            try:
+                resp = self._send(url)
+            except FetchError as exc:
+                self.stats.errors += 1
+                self.logger.error("sitemap 页面抓取失败：%s", exc)
+                self._report_page_error("list", url, str(exc))
+                continue
+
+            pages += 1
+            self.stats.pages += 1
+            self._consecutive_errors = 0
+            self.logger.info("sitemap 页面 %d/%d：%s", pages, len(urls), resp.url)
+            if self.on_progress is not None:
+                self.on_progress(self.stats, "list", resp.url)
+
+            soup = make_soup(resp.text)
+            rows = extract_items(soup, self.site, resp.url)
+            if not rows:
+                self.logger.warning("sitemap 页面未命中条目：%s", resp.url)
+            elif self.site.extract is not None and self.site.detail is None:
+                for row in rows:
+                    self._attach_content(row, soup, resp.url)
+            self._handle_rows(rows, resp.url)
+
+        self.logger.info("sitemap 抓取结束：%d 个页面", pages)
+
+    def _attach_content(self, item: Dict[str, Any], soup: Any, base_url: str) -> None:
+        """给条目补 ``_text`` / ``_markdown``；提取失败不影响这条数据。"""
+        rule = self.site.extract
+        if rule is None:
+            return
+        try:
+            text, markdown = page_content(
+                soup,
+                base_url=base_url,
+                min_chars=rule.min_chars,
+                markdown=rule.markdown,
+            )
+        except Exception:  # noqa: BLE001 - 正文提取是附加能力
+            self.logger.debug("正文提取失败", exc_info=True)
+            return
+        if rule.main and text:
+            item["_text"] = text
+        if rule.markdown and markdown:
+            item["_markdown"] = markdown
 
     # ------------------------------------------------------------------
     # 单条数据：列表字段 + 可选详情字段
@@ -619,6 +727,9 @@ class Spider:
         resp = fetch_detail(url) if fetch_detail is not None else self.fetcher.get(url)
         soup = make_soup(resp.text)
         data = extract(soup, self.site.detail.fields, resp.url)
+        if self.site.extract is not None:
+            # 正文 / Markdown 从详情页取，和详情字段一起写进这一条
+            self._attach_content(data, soup, resp.url)
 
         # 空值不要覆盖列表页已有的同名字段
         return {

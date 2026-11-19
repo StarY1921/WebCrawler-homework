@@ -11,6 +11,46 @@
 供上下文压缩或换会话时接手；本文件只保留对使用者可见的结果。
 版本号按 SemVer 2.0.0：不兼容改动进 MAJOR，新能力进 MINOR，修复进 PATCH。
 
+## [1.38.0] - 2026-11-20
+
+> 实验性功能版本：从主流爬虫项目（Crawlee / Scrapy / Firecrawl / Trafilatura）的方向里
+> 挑了三件本地能验证、对真实站点有用的能力——结构化字段、sitemap 页面列表、
+> 正文与 Markdown 两列。全部默认关闭，配置写错会直接报错。
+
+### 新增
+
+- 结构化字段源：选择器支持 `jsonld:路径`、`meta:键`、`microdata:属性`，直接读页面里的
+  JSON-LD / OpenGraph / schema.org 微数据；相对地址自动补全，坏 JSON-LD 跳过，
+  配 `multiple` 可收多值。
+- sitemap 模式：站点配 `sitemap: {url, follow_index, max_urls, include, exclude}` 后，
+  把 sitemap 列出的网址逐个当一页抽取、不再翻页；支持 `sitemapindex` 递归、`.xml.gz`、
+  GBK 编码；配了 sitemap 后 `start_urls` 可以省略。
+- 正文提取：`extract: {main, markdown, min_chars}` 给每条数据补 `_text` 与 `_markdown`
+  两列（有 `detail` 从详情页取，没有就从当前页取），先剔导航 / 页脚 / 脚本，
+  再按文本量与标点密度选正文容器。
+- 命令行开关：`run --sitemap URL`、`run --extract`，临时试跑不用改 YAML。
+- 系统体检新增「实验：sitemap 模式」「实验：结构化字段与正文列」两项（共 44 项）。
+
+### 变更
+
+- 站点编辑保存时允许没有 `start_urls`（前提是该站点已有 `sitemap` 配置）；
+- 原理·代码导读里 `extract` 的签名同步到新版本；
+- 实验期行为：sitemap 模式下 `max_pages` 不生效，页数上限改用 `max_urls`；
+  界面站点编辑器还没有 `sitemap` / `extract` 的输入框，需要在 YAML 里写
+  （保存不会丢这两个键，但界面上看不到）。
+
+### 修复
+
+- 无抓取主链路改动；结构化字段的 `_document` 兜底让写在容器里的字段也能读到页面级数据。
+
+### 验证
+
+- 671 个离线测试通过（新增 27 个：结构化字段、正文 / Markdown、sitemap 解析与递归、
+  sitemap 模式抓取、CLI 开关）。
+- ruff `All checks passed`、compileall 通过；打包版 `--cli --version` 输出 `1.38.0`，
+  `--smoke` 退出码 0，`--cli check-config` 12 个站点 0 错误。
+- 系统体检 44 项：42 项通过、2 个外网预设因本地 DNS 跳过。
+
 ## [1.37.1] - 2026-11-20
 
 > 补丁版：不碰抓取逻辑，把「交付与维护」这条线补齐——存档打包工具、能直接交接的

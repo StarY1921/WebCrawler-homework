@@ -387,7 +387,7 @@ def site_dict_from_form(
         raise ValueError(
             "数组点路径不能为空" if source == "json" else "列表容器选择器不能为空"
         )
-    if not urls:
+    if not urls and not (base and base.get("sitemap")):
         raise ValueError("至少填写一个起始 URL")
 
     extra_containers = [

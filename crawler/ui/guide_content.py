@@ -441,7 +441,7 @@ CHAPTERS: Tuple[Chapter, ...] = (
                     '    item[name] = value\n'
                 ),
                 source_file="crawler/parser.py",
-                symbol="def extract(scope: Any, fields: Dict[str, FieldRule], base_url: str) -> Dict[str, Any]:",
+                symbol="def extract(scope: Any, fields: Dict[str, FieldRule], base_url: str, page: Any = None) -> Dict[str, Any]:",
                 anchor="for selector in selectors:",
             ),
             CodeBlock(

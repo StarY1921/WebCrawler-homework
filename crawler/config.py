@@ -129,7 +129,7 @@ _FIELD_KEYS = {
 _SITE_KEYS = set(DEFAULT_SETTINGS) | {
     "name", "start_urls", "output", "unique_by", "list", "next", "detail",
     "source", "aliases", "variables", "cursor", "request", "login",
-    "actions", "detail_actions", "download",
+    "actions", "detail_actions", "download", "sitemap", "extract",
 }
 
 # start_urls / 请求体里允许出现的占位符：固定的 keyword / page，加上站点自定义变量
@@ -196,7 +196,16 @@ def _validate_selector(selector: str, where: str) -> str:
     选择器以 ``xpath:`` 开头时按 XPath 校验（用 lxml 编译），否则按 CSS 校验。
     """
     text = str(selector).strip()
-    if text.lower().startswith("xpath:"):
+    lowered = text.lower()
+    if lowered.startswith(("jsonld:", "meta:", "microdata:")):
+        prefix, _, expr = text.partition(":")
+        expr = expr.strip()
+        if not expr:
+            raise ConfigError(f"{where}：{prefix}: 后面不能为空")
+        if prefix.lower() in ("meta", "microdata") and "," in expr:
+            raise ConfigError(f"{where}：{prefix}: 一次只能写一个键，多个值请用 multiple")
+        return f"{prefix}:{expr}"
+    if lowered.startswith("xpath:"):
         expr = text[len("xpath:"):].strip()
         if not expr:
             raise ConfigError(f"{where}：xpath 选择器不能为空")
@@ -726,6 +735,91 @@ class DownloadRule:
 
 
 # ---------------------------------------------------------------------------
+# 实验功能（1.38.0）：sitemap 源与正文提取
+# ---------------------------------------------------------------------------
+
+@dataclass
+class SitemapRule:
+    """把 sitemap 当成页面列表：逐个 URL 当一页抽取，不再翻页。
+
+    ``include`` / ``exclude`` 是子串过滤；``max_urls`` 防止误抓整站。
+    """
+
+    url: str
+    follow_index: bool = True
+    max_urls: int = 200
+    include: str = ""
+    exclude: str = ""
+
+    @classmethod
+    def parse(cls, raw: Any, where: str) -> "SitemapRule":
+        if isinstance(raw, str):
+            raw = {"url": raw}
+        if not isinstance(raw, dict):
+            raise ConfigError(f"{where}：应为映射（含 url）或直接写 sitemap 地址")
+        unknown = set(raw) - {"url", "follow_index", "max_urls", "include", "exclude"}
+        if unknown:
+            raise ConfigError(f"{where}：不支持的配置项 {sorted(unknown)}")
+        url = raw.get("url")
+        if not isinstance(url, str) or not url.strip():
+            raise ConfigError(f"{where}：缺少 url（sitemap.xml 地址）")
+        url = url.strip()
+        if not url.lower().startswith(("http://", "https://")):
+            raise ConfigError(f"{where}.url：需要 http(s) 地址，当前是 {url!r}")
+        try:
+            max_urls = int(raw.get("max_urls", 200) or 200)
+        except (TypeError, ValueError):
+            raise ConfigError(f"{where}.max_urls：需要整数") from None
+        if max_urls < 1 or max_urls > 20000:
+            raise ConfigError(f"{where}.max_urls：需要在 1–20000 之间")
+        include = raw.get("include", "")
+        exclude = raw.get("exclude", "")
+        if not isinstance(include, str) or not isinstance(exclude, str):
+            raise ConfigError(f"{where}：include / exclude 需要字符串子串")
+        return cls(
+            url=url,
+            follow_index=_as_bool(raw.get("follow_index", True), f"{where}.follow_index"),
+            max_urls=max_urls,
+            include=include.strip(),
+            exclude=exclude.strip(),
+        )
+
+
+@dataclass
+class ExtractRule:
+    """正文提取：给每条数据多带两列 ``_text``（纯文本）与 ``_markdown``。
+
+    详情页抓到时从详情页取；没有详情页时从当前列表页取（适合「每页一篇」的
+    sitemap 站点）。``min_chars`` 太短的页面不写这两列，避免导航页污染数据。
+    """
+
+    main: bool = True
+    markdown: bool = True
+    min_chars: int = 200
+
+    @classmethod
+    def parse(cls, raw: Any, where: str) -> "ExtractRule":
+        if raw is True or raw is None:
+            raw = {}
+        if not isinstance(raw, dict):
+            raise ConfigError(f"{where}：应为映射（main / markdown / min_chars）")
+        unknown = set(raw) - {"main", "markdown", "min_chars"}
+        if unknown:
+            raise ConfigError(f"{where}：不支持的配置项 {sorted(unknown)}")
+        try:
+            min_chars = int(raw.get("min_chars", 200) or 200)
+        except (TypeError, ValueError):
+            raise ConfigError(f"{where}.min_chars：需要整数") from None
+        if min_chars < 0 or min_chars > 100000:
+            raise ConfigError(f"{where}.min_chars：需要在 0–100000 之间")
+        return cls(
+            main=_as_bool(raw.get("main", True), f"{where}.main"),
+            markdown=_as_bool(raw.get("markdown", True), f"{where}.markdown"),
+            min_chars=min_chars,
+        )
+
+
+# ---------------------------------------------------------------------------
 # 账号自动登录规则
 # ---------------------------------------------------------------------------
 
@@ -843,6 +937,9 @@ class SiteConfig:
     strict_delay: bool = False        # 同域名全局排队（并发不叠加速率）
     # 附件下载（1.35.0）
     download: Optional[DownloadRule] = None
+    # 实验功能（1.38.0）：sitemap 页面列表 / 正文与 Markdown 提取
+    sitemap: Optional[SitemapRule] = None
+    extract: Optional[ExtractRule] = None
 
     @property
     def field_names(self) -> List[str]:
@@ -856,6 +953,11 @@ class SiteConfig:
             for name in self.detail.fields:
                 if name not in names:
                     names.append(name)
+        if self.extract is not None:
+            if self.extract.main:
+                names.append("_text")
+            if self.extract.markdown:
+                names.append("_markdown")
         return names
 
     @property
@@ -917,6 +1019,9 @@ def _parse_site(key: str, raw: Any, defaults: Dict[str, Any]) -> SiteConfig:
             if not isinstance(url, str) or not url.startswith(("http://", "https://")):
                 raise ConfigError(f"{where}.start_urls：{url!r} 不是 http(s) 地址")
             start_urls.append(url)
+    elif raw.get("sitemap") is not None:
+        # sitemap 模式不需要 start_urls：页面列表直接来自 sitemap
+        start_urls = []
     else:
         raise ConfigError(f"{where}：缺少 start_urls（字符串或列表，至少一个 http(s) 地址）")
 
@@ -1068,6 +1173,18 @@ def _parse_site(key: str, raw: Any, defaults: Dict[str, Any]) -> SiteConfig:
                 f"可用：{sorted(known_fields)}"
             )
 
+    sitemap_rule = None
+    if raw.get("sitemap") is not None:
+        sitemap_rule = SitemapRule.parse(raw["sitemap"], f"{where}.sitemap")
+        if source == "json":
+            raise ConfigError(f"{where}：sitemap 只适用于 HTML 源（source: json 不能配）")
+
+    extract_rule = None
+    if raw.get("extract") is not None:
+        extract_rule = ExtractRule.parse(raw["extract"], f"{where}.extract")
+        if source == "json":
+            raise ConfigError(f"{where}：extract 只适用于 HTML 源（source: json 不能配）")
+
     if cursor is not None:
         if any("{page}" in url for url in start_urls) or (
             request is not None and request.has_placeholder("page")
@@ -1142,6 +1259,8 @@ def _parse_site(key: str, raw: Any, defaults: Dict[str, Any]) -> SiteConfig:
         header_preset=header_preset,
         strict_delay=_as_bool(merged.get("strict_delay", False), f"{where}.strict_delay"),
         download=download_rule,
+        sitemap=sitemap_rule,
+        extract=extract_rule,
     )
 
     # unique_by 引用不存在的字段，通常是拼写错误，直接拦下来

@@ -105,6 +105,31 @@ fetch('/api/items').then(function (r) { return r.json(); }).then(function () {
         elif self.path.startswith("/broken"):
             body = b"boom"
             self.send_response(500)
+        elif self.path.startswith("/sitemap.xml"):
+            port = self.server.server_address[1]
+            entries = "".join(
+                f"<url><loc>http://127.0.0.1:{port}/article/{index}</loc></url>"
+                for index in (1, 2)
+            )
+            body = (
+                '<?xml version="1.0" encoding="UTF-8"?>'
+                '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+                f"{entries}</urlset>"
+            ).encode("utf-8")
+            content_type = "application/xml; charset=utf-8"
+            self.send_response(200)
+        elif self.path.startswith("/article/"):
+            index = self.path.rstrip("/").rsplit("/", 1)[-1]
+            body = f"""<html><head>
+<meta property="og:title" content="文章 {index}">
+<script type="application/ld+json">
+{{"@type": "Article", "headline": "文章 {index}", "author": {{"name": "张三"}}}}
+</script>
+</head><body><article>
+<h1>文章 {index}</h1>
+<p>这是第 {index} 篇文章的正文，长度足够通过 min_chars 检查，用来验证正文与 Markdown 两列。</p>
+</article></body></html>""".encode("utf-8")
+            self.send_response(200)
         elif self.path.startswith("/data"):
             ok = "sid=health" in (self.headers.get("Cookie") or "")
             text = "scheduled" if "oid=scheduled" in self.path else "secret"
@@ -775,6 +800,80 @@ def check_crawl_enhancements() -> list[Result]:
     return results
 
 
+def check_experimental() -> list[Result]:
+    """实验功能（1.38.0）：sitemap 模式、结构化字段、正文与 Markdown 列。"""
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    folder = OUT / "experimental"
+    if folder.exists():
+        shutil.rmtree(folder)
+    config_dir = folder / "config"
+    config_dir.mkdir(parents=True)
+    base = f"http://127.0.0.1:{port}"
+    config = config_dir / "sites.yaml"
+    config.write_text(
+        f"""sites:
+  exp_demo:
+    name: 实验功能
+    output: "{(folder / 'exp').as_posix()}"
+    respect_robots: false
+    sitemap:
+      url: "{base}/sitemap.xml"
+      max_urls: 5
+    extract:
+      markdown: true
+      min_chars: 50
+    list:
+      container: "article"
+      fields:
+        title: "h1"
+        og: "meta:og:title"
+        headline: "jsonld:headline"
+""",
+        encoding="utf-8",
+    )
+    try:
+        proc = run(
+            [str(EXE), "--cli", "-c", str(config), "run", "exp_demo", "-f", "jsonl"],
+            cwd=folder,
+        )
+        rows: list[dict] = []
+        output = folder / "exp.jsonl"
+        if output.is_file():
+            rows = [
+                json.loads(line)
+                for line in output.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+        pages_ok = proc.returncode == 0 and len(rows) == 2
+        results = [
+            Result(
+                "实验：sitemap 模式",
+                pages_ok,
+                f"exit={proc.returncode} rows={len(rows)}",
+            )
+        ]
+        structured_ok = bool(rows) and all(
+            row.get("og") == f"文章 {index}" and row.get("headline") == f"文章 {index}"
+            for index, row in enumerate(rows, start=1)
+        )
+        content_ok = bool(rows) and all(
+            row.get("_text") and row.get("_markdown") for row in rows
+        )
+        results.append(
+            Result(
+                "实验：结构化字段与正文列",
+                structured_ok and content_ok,
+                f"og={[row.get('og') for row in rows]} "
+                f"text={[bool(row.get('_text')) for row in rows]}",
+            )
+        )
+        return results
+    finally:
+        server.shutdown()
+
+
 def check_templates() -> list[Result]:
     """模板市场：内置模板都能解析、能一键加到站点配置。"""
     folder = OUT / "templates"
@@ -1334,6 +1433,7 @@ def main() -> int:
     results.append(check_page_actions())
     results.extend(check_api_capture())
     results.extend(check_crawl_enhancements())
+    results.extend(check_experimental())
     results.extend(check_templates())
     results.extend(check_admin_cli())
     results.append(check_quality_report())

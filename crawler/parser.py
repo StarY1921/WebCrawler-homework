@@ -64,6 +64,140 @@ def _xpath_expr(selector: str) -> str:
     return str(selector).strip()[len("xpath:"):].strip()
 
 
+# 结构化数据源（实验功能，1.38.0）：jsonld: / meta: / microdata:
+# 它们不是 CSS 选择器，而是从整页里读 JSON-LD、<meta> 与 schema.org 微数据。
+_STRUCTURED_PREFIXES = ("jsonld:", "meta:", "microdata:")
+
+
+def _is_structured(selector: str) -> bool:
+    return str(selector).strip().lower().startswith(_STRUCTURED_PREFIXES)
+
+
+def _structured_expr(selector: str, prefix: str) -> str:
+    return str(selector).strip()[len(prefix):].strip()
+
+
+def _document(scope: Any, page: Any = None) -> Any:
+    """结构化数据永远按整页找：容器里的字段也能读到页面级 JSON-LD / meta。"""
+    if page is not None:
+        return page
+    if isinstance(scope, BeautifulSoup):
+        return scope
+    find_parent = getattr(scope, "find_parent", None)
+    if callable(find_parent):
+        return find_parent(["html", "body"]) or scope
+    return scope
+
+
+def _jsonld_blocks(doc: Any) -> List[Any]:
+    """读出页面里所有 JSON-LD 块，坏 JSON 直接跳过。"""
+    script_re = re.compile(r"ld\+json", re.I)
+    blocks: List[Any] = []
+    for script in doc.find_all("script"):
+        script_type = str(script.get("type", "") or "")
+        if not script_type or not script_re.search(script_type):
+            continue
+        raw = script.string or script.get_text("", strip=True)
+        if not raw:
+            continue
+        try:
+            blocks.append(json.loads(raw))
+        except ValueError:
+            continue
+    return blocks
+
+
+def _jsonld_walk(value: Any, parts: List[str]) -> List[Any]:
+    """按点路径取值；数字段表示列表下标，列表里没有下标则逐项递归。"""
+    if not parts:
+        return [value]
+    head, rest = parts[0], parts[1:]
+    if isinstance(value, dict):
+        return _jsonld_walk(value[head], rest) if head in value else []
+    if isinstance(value, list):
+        if head.isdigit():
+            index = int(head)
+            return _jsonld_walk(value[index], rest) if 0 <= index < len(value) else []
+        found: List[Any] = []
+        for item in value:
+            found.extend(_jsonld_walk(item, parts))
+        return found
+    return []
+
+
+def _jsonld_strings(value: Any) -> List[str]:
+    """把 JSON-LD 值拍平成字符串列表（支持 name / @value / url 这类常见包装）。"""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, (int, float)):
+        return [str(value)]
+    if isinstance(value, dict):
+        for key in ("name", "@value", "text", "value", "url", "content"):
+            if key in value:
+                return _jsonld_strings(value[key])
+        return []
+    if isinstance(value, list):
+        strings: List[str] = []
+        for item in value:
+            strings.extend(_jsonld_strings(item))
+        return strings
+    return []
+
+
+def _jsonld_values(doc: Any, expr: str, rule: FieldRule, base_url: str) -> List[str]:
+    path = expr[2:] if expr.startswith("$.") else expr
+    parts = [part for part in path.split(".") if part]
+    if not parts:
+        return []
+    values: List[str] = []
+    for block in _jsonld_blocks(doc):
+        for found in _jsonld_walk(block, parts):
+            values.extend(
+                _finalize(_absolute(text, base_url), rule)
+                for text in _jsonld_strings(found)
+            )
+    return values
+
+
+def _meta_values(doc: Any, key: str, rule: FieldRule, base_url: str) -> List[str]:
+    values: List[str] = []
+    for attr in ("property", "name", "itemprop"):
+        for tag in doc.find_all("meta", attrs={attr: key}):
+            content = str(tag.get("content") or tag.get("value") or "").strip()
+            if content:
+                values.append(_finalize(_absolute(content, base_url), rule))
+    return values
+
+
+def _microdata_values(doc: Any, prop: str, rule: FieldRule, base_url: str) -> List[str]:
+    pattern = re.compile(r"(^|\s)" + re.escape(prop) + r"(\s|$)")
+    values: List[str] = []
+    for tag in doc.find_all(attrs={"itemprop": pattern}):
+        value = str(
+            tag.get("content")
+            or tag.get("datetime")
+            or tag.get("href")
+            or tag.get("src")
+            or ""
+        ).strip()
+        if not value:
+            value = " ".join(tag.get_text(" ", strip=True).split())
+        if value:
+            values.append(_finalize(_absolute(value, base_url), rule))
+    return values
+
+
+def _absolute(value: str, base_url: str) -> str:
+    """meta / microdata 里的相对地址补成绝对地址；普通文本原样返回。"""
+    if not base_url or not value:
+        return value
+    if value.startswith("/") or value.startswith("./") or value.startswith("../"):
+        return urljoin(base_url, value)
+    return value
+
+
 def _parse_lxml(scope: Any):
     try:
         return lxml_html.fromstring(str(scope))
@@ -95,14 +229,17 @@ def extract_items(soup: BeautifulSoup, site: SiteConfig, base_url: str) -> List[
                     continue
                 seen_nodes.add(marker)
                 html = etree.tostring(node, encoding="unicode", method="html")
-                items.append(extract(make_soup(html), site.list_rule.fields, base_url))
+                items.append(
+                    extract(make_soup(html), site.list_rule.fields, base_url,
+                            page=soup)
+                )
             continue
         for node in soup.select(selector):
             marker = id(node)
             if marker in seen_nodes:
                 continue
             seen_nodes.add(marker)
-            items.append(extract(node, site.list_rule.fields, base_url))
+            items.append(extract(node, site.list_rule.fields, base_url, page=soup))
     return items
 
 
@@ -206,7 +343,7 @@ def _apply_templates(
     return item
 
 
-def extract(scope: Any, fields: Dict[str, FieldRule], base_url: str) -> Dict[str, Any]:
+def extract(scope: Any, fields: Dict[str, FieldRule], base_url: str, page: Any = None) -> Dict[str, Any]:
     """在给定范围（整页 soup 或某个容器 Tag）内抽取一组字段。
 
     单值字段取第一个匹配，多值字段按 multiple/join 的约定返回列表或字符串。
@@ -228,7 +365,7 @@ def extract(scope: Any, fields: Dict[str, FieldRule], base_url: str) -> Dict[str
             # 多值：主选择器有值就用它；没有再试备用选择器
             values: List[str] = []
             for selector in selectors:
-                values = _values(scope, selector, rule, base_url, scope_tree)
+                values = _values(scope, selector, rule, base_url, scope_tree, page)
                 values = [value for value in values if value != ""]
                 if values:
                     break
@@ -238,7 +375,7 @@ def extract(scope: Any, fields: Dict[str, FieldRule], base_url: str) -> Dict[str
         # 单值：按候选顺序找第一个非空的；主选择器失败时自动用备用选择器
         value = ""
         for selector in selectors:
-            for candidate in _values(scope, selector, rule, base_url, scope_tree):
+            for candidate in _values(scope, selector, rule, base_url, scope_tree, page):
                 if candidate != "":
                     value = candidate
                     break
@@ -255,8 +392,23 @@ def _values(
     rule: FieldRule,
     base_url: str,
     scope_tree,
+    page: Any = None,
 ) -> List[str]:
-    """按 CSS / XPath 取一个字段的所有候选值。"""
+    """按 CSS / XPath / 结构化数据源取一个字段的所有候选值。"""
+    text = str(selector).strip()
+    lowered = text.lower()
+    if lowered.startswith("jsonld:"):
+        return _jsonld_values(
+            _document(scope, page), _structured_expr(text, "jsonld:"), rule, base_url
+        )
+    if lowered.startswith("meta:"):
+        return _meta_values(
+            _document(scope, page), _structured_expr(text, "meta:"), rule, base_url
+        )
+    if lowered.startswith("microdata:"):
+        return _microdata_values(
+            _document(scope, page), _structured_expr(text, "microdata:"), rule, base_url
+        )
     if _is_xpath(selector):
         try:
             nodes = scope_tree().xpath(_xpath_expr(selector))

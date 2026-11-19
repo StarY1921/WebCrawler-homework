@@ -17,9 +17,9 @@
 
 ## 1. 当前基线（2026-11-08）
 
-- 版本：`1.37.1`（2026-11-20）：交付收尾——存档打包工具与 12 章说明书（含怎么升级 /
-  后续计划）、CI 手动触发与超时保护；抓取逻辑与 1.37.0 完全一致。
-- 下一版：`1.37.2`（修复与完善）；不兼容改动才升 `2.0.0`。
+- 版本：`1.38.0`（2026-11-20）：实验功能——结构化字段源（jsonld / meta / 微数据）、
+  sitemap 页面列表模式、正文与 Markdown 两列；抓取主链路与 1.37.x 一致。
+- 下一版：`1.38.1`（修复与完善）；不兼容改动才升 `2.0.0`。
 - 入口：`launcher_gui.py`（统一入口：默认图形界面，`--cli` 命令行）；成品在 `WebCrawler/`。
 - 内核：`crawler/config.py` → `fetcher.py` → `parser.py` → `spider.py` → `pipeline.py` / `storage.py` / `storage_mysql.py`；界面在 `crawler/ui/`，只调用内核 API。
 - B 站：`crawler/bilibili.py` 负责匿名 buvid 获取与风控识别，`Fetcher` 在首次请求
@@ -1658,6 +1658,46 @@
   - 私有仓库的 Actions 运行状态仍需网页确认（本机没有 `gh`，GCM 也不给脚本 token）；
   - 没有 git tag，`release.yml` 要 `v*` tag 才会跑；发正式包时打 `v1.37.1`；
   - 说明里的「后续」表与测试数（644）会随版本过时，发版时同步 `tools/make_archive.py` 模板。
+
+### 2026-11-20 · 实验功能三件套（1.38.0）
+
+- **目标**：负责人说「你全权搞，顺便升级。然后上 github 找方向与功能，看看能不能做点实验性功能」。
+- **调研方向**（GitHub / 文档）：
+  - Crawlee：page lifecycle hooks、非 href 链接入队、可靠的浏览器池；
+  - Scrapy `SitemapSpider`：`sitemap_urls` / `sitemap_follow` / `sitemap_rules`、gzip 与
+    sitemapindex 递归；
+  - Firecrawl / Trafilatura / thecrawler：正文抽取 + Markdown（给 LLM 用）、
+    JSON-LD / 微数据 / OpenGraph 结构化字段、结构化错误类型。
+- **做了什么**：
+  - `crawler/parser.py`：字段选择器新增 `jsonld:` / `meta:` / `microdata:` 三种源，
+    `extract(..., page=...)` 让容器里的字段也能读整页数据；相对地址补全、坏 JSON-LD 跳过；
+  - `crawler/sitemap.py`（新）：解析 urlset / sitemapindex、`.xml.gz`、GBK，include / exclude
+    过滤、`max_urls` 截断；抓取仍走 `Fetcher`（robots / 限速 / 登录态都复用）；
+  - `crawler/readable.py`（新）：去噪声 → 按「文本量 + 标点密度 - 链接密度」选正文容器 →
+    输出纯文本与 Markdown（标题 / 列表 / 链接 / 图片 / 代码 / 表格）；
+  - `crawler/spider.py`：`sitemap` 模式下逐页抽取（`max_pages` 不参与），`extract` 打开时
+    给条目补 `_text` / `_markdown`（详情页优先），并发详情同样适用；
+  - `crawler/config.py`：`SitemapRule` / `ExtractRule` 与校验（结构化选择器前缀、sitemap
+    必须 http(s)、JSON 源不能配这两项、sitemap 站点可省略 start_urls）；
+    `field_names` 按 extract 开关追加两列；
+  - CLI：`run --sitemap URL`、`run --extract`；体检新增两项实验检查（共 44 项）。
+- **关键决定**：
+  - 三个功能都放在「显式开关」后面，默认关闭：实验能力不该改变既有站点的输出列；
+  - sitemap 不写成独立命令，而是当作「页面列表来源」接进 Spider：robots / 限速 / 登录态 /
+    失败清单 / 并发全部自动复用，只多一层 URL 来源；
+  - 正文提取不引入 trafilatura 依赖（会多 10+ MB 与一堆语言包），手写轻量评分即可；
+    代价是没有 trafilatura 那么强的多语言召回，先按实验验证；
+  - Markdown 用 `_markdown` 列而不是新输出格式：CSV / JSONL / SQLite / MySQL / xlsx 全部
+    立刻可用，也不必改 Pipeline 契约；
+  - 界面不急于加输入框：先用 YAML 验证需求，避免为一个未定型的配置改表单与往返测试。
+- **验证**：668 个离线测试通过（新增 24 个）；`ruff` 全绿；打包版 `--cli --version` 1.38.0、
+  `--smoke` 0；体检 44 项（42 通过 / 2 DNS 跳过），新增两项实跑 sitemap + 正文列。
+- **未决 / 下次入口**：
+  - 正文提取还没有跟 trafilatura 的对照评测（可真站抽样比召回与长度）；
+  - 结构化字段只读 `<meta>` / JSON-LD / itemprop，尚未解析 `itemscope` 嵌套的完整条目；
+  - sitemap 模式没有 lastmod 增量（重复运行会重抓全部页面），下一步可加
+    `since: 7d` 或读取 `<输出前缀>.sitemap.json` 记录上次 lastmod；
+  - 界面编辑器补 `sitemap` / `extract` 表单与模板示例，是 1.38.x 的候选。
 
 ### 条目模板
 
