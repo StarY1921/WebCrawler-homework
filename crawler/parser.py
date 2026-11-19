@@ -113,9 +113,12 @@ def json_status(payload: Any) -> Optional[Tuple[Any, str]]:
 
 
 def json_path(data: Any, path: str) -> Any:
-    """按 a.b.c 的点路径取值；中途不是映射就返回 None。"""
+    """按 a.b.c 的点路径取值；``$`` 表示根节点（根数组 / 根对象直接当容器）。"""
     current = data
-    for part in str(path).split("."):
+    text = str(path or "").strip()
+    if text in ("$", ""):
+        return current
+    for part in text.split("."):
         if not isinstance(current, dict) or part not in current:
             return None
         current = current[part]

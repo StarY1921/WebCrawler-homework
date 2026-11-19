@@ -11,6 +11,45 @@
 供上下文压缩或换会话时接手；本文件只保留对使用者可见的结果。
 版本号按 SemVer 2.0.0：不兼容改动进 MAJOR，新能力进 MINOR，修复进 PATCH。
 
+## [1.34.0] - 2026-11-19
+
+> 抓取能力加强：JS 页面里藏着的 JSON 接口可以直接变成站点配置。
+> 浏览器导出的 HAR 或 probe 捕获的 XHR，都能自动推断容器、字段、分页参数
+> 与请求头，生成可运行的 `source: json` 站点。
+
+### 新增
+
+- `har` 命令：读取浏览器 HAR（Network → Save all as HAR with content），
+  分析其中的 JSON 响应，生成站点配置；支持 `--filter` / `--index` /
+  `--write` / `--out` / `--pages` / `--secrets`。
+- `probe` 命令：用系统 Edge / Chrome 打开页面，捕获页面自己发出的
+  XHR / fetch JSON 响应并生成站点配置；支持 `--wait` 控制等待时间。
+- 界面站点编辑器新增「识别接口（XHR）」按钮和候选选择窗口，选中后自动回填
+  JSON 数据源、容器、字段、请求头与 POST 体。
+- JSON 源的容器支持 `$`：表示响应根就是数组 / 对象（单条详情接口也能直接用）。
+- 自动识别分页参数（`page` / `pn` / `pageNum` / `current` 等），
+  URL 与 POST 请求体里的页码同时换成 `{page}`，`max_pages` 按 `--pages` 设置。
+- 请求头处理：保留 `x-*` 签名头与 `accept` / `referer` / `origin` /
+  `content-type` 等；Cookie / Authorization 默认不写入配置（登录态走
+  login / 账号库），`--secrets` 才带上明文。
+
+### 变更
+
+- 生成的配置写回 `sites.yaml` 前会完整跑一遍 `load_config` 校验，
+  不合法直接报错、不落盘。
+- README 新增「接口识别：HAR 导入与 probe」一节；配置表的 JSON 容器补充 `$` 说明。
+- 体检新增「接口捕获生成配置」「HAR 导入识别接口」两项本地端到端检查。
+
+### 验证
+
+- 594 个离线测试通过（新增 23 个：JSON 结构推断、HAR 解析、请求头过滤、
+  页码模板、站点生成 / 写回、`har` 与 `probe` CLI）。
+- 系统体检 37 项：新增的两项接口检查均在本地服务上真跑（probe 生成配置后
+  再执行一次抓取，HAR 导入校验候选容器与条数）；本次 35 项通过、2 个外网
+  预设因本地 DNS 跳过。
+- ruff `All checks passed`；源码与打包版 `--smoke` 退出码 0；
+  GUI 探针验证「识别接口」按钮、候选窗口与表单回填。
+
 ## [1.33.0] - 2026-11-19
 
 > 把上一版的可观测数据接到界面上，并补上「没人看着也能报警」的闭环：

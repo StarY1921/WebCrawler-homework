@@ -1,8 +1,8 @@
 # 配置化网页爬虫
 
-[![Version](https://img.shields.io/badge/version-1.33.0-D9F24B)](https://github.com/StarY1921/WebCrawler-homework)
+[![Version](https://img.shields.io/badge/version-1.34.0-D9F24B)](https://github.com/StarY1921/WebCrawler-homework)
 [![Python](https://img.shields.io/badge/python-3.9%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![Tests](https://img.shields.io/badge/tests-571%20passed-brightgreen)](tests)
+[![Tests](https://img.shields.io/badge/tests-594%20passed-brightgreen)](tests)
 [![Platform](https://img.shields.io/badge/platform-Windows-0078D4?logo=windows)](https://www.microsoft.com/windows)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -26,6 +26,7 @@
 - 变更告警：每轮把看到的条目写进 `<输出前缀>.snapshot.json`，`--alert-on changed` 只在有新增或内容变化时发 Webhook；`.changes.json` 记录字段级差异
 - 选择器自愈：字段可配置 `alternates` 备用选择器，主选择器失效时自动回退，不用等站点改版后手工修
 - 页面动作：`render: true` 的站点可以加 `actions` / `detail_actions`，渲染后先点「加载更多」、滚到底、往搜索框里填字、按 Enter，再取 HTML。写法是一行一条：`click "#more" x3 wait 1.2` / `scroll bottom` / `type "#kw" 猫` / `press Enter` / `wait 1`；找不到元素只记警告、不中断整页，界面站点编辑器的「页面动作」和「详情页动作」两个输入框与 YAML 等价
+- 接口识别：浏览器导出的 HAR 文件或 `probe` 捕获的页面 XHR，都能自动分析出「条目数组 + 字段 + 分页参数 + 请求头 / POST 体」，一键生成 JSON 站点配置；界面站点编辑器也加了「识别接口（XHR）」按钮
 - 登录接管：自动登录遇到验证码 / 短信 / 扫码时，账号窗口点「人工接管」（或 `accounts login <站点> <账号> --takeover`）打开可见浏览器，由本人完成后把这份账号的 Cookie 加密存下来；不识别、不绕过验证码
 - 运行历史与任务健康：每轮写一条 `data/run-history.jsonl`；`tasks` 命令或界面「定时任务 → 任务健康」看上次运行、条数、失败与超期，可核对 Windows 计划任务是否还在；`tasks --webhook` 可在有异常时发告警，适合每日巡检
 - 运行历史窗口：「最近运行 → 全部」看命令行 / 界面 / 计划任务 / API 的每一轮，卡片上另有一行近 7 天轮数、条数与失败汇总
@@ -53,7 +54,7 @@
 - 账号密码自动登录：配置 `login` 选择器后，无验证码的普通表单会自动填表并保存登录态；验证码 / 2FA 一律停下交给人，不破解；需要时可用「人工接管」在可见浏览器里完成后保存
 - 账号文件与登录态都用 Windows DPAPI 加密，密码不回显、不进日志；支持 Cookie 头、storage_state、CSV / JSON 批量导入
 - 界面：保留石墨酸柠 / 冷钢灰配色，卡片改为圆角面板、按钮改为胶囊形，中文用微软雅黑、数字用 Segoe UI，整体更接近网页仪表盘
-- 附带 571 个离线测试，不联网也能验证整条链路
+- 附带 594 个离线测试，不联网也能验证整条链路
 
 ## 目录结构
 
@@ -292,6 +293,8 @@ python -m crawler --version
 | `tasks` | 定时任务健康：上次运行、条数、失败与超期；`--check-system` 核对系统任务、`--json` 输出、`--webhook` 发告警 |
 | `api` | 启动本地 HTTP API（默认 `127.0.0.1:8799`）；`--port` / `--print-token`，见「本地 API」 |
 | `config` | 站点配置迁移：`config export <文件>` / `config import <文件> [--keep-existing\|--replace]` |
+| `har` | 从浏览器 HAR 导入：分析 JSON 接口并生成站点配置（`--filter` / `--write` / `--out` / `--pages`） |
+| `probe` | 用系统浏览器打开页面，捕获 XHR JSON 接口并生成站点配置（`--wait` / `--write` / `--filter`） |
 | `--account NAME` | 指定账号，可重复；第一个是主账号，其余按顺序保底 |
 | `--no-auto-login` | 登录态失效时不使用保存的账号密码自动登录 |
 | `--no-accounts` | 忽略账号库，只用 `--storage-state` / 默认登录态 |
@@ -903,7 +906,7 @@ JSON 源可以直接在站点表单里编辑：数据源切到「JSON 接口」�
 |---|---|---|
 | `start_urls` | 必填 | 起始地址，字符串或列表 |
 | `source` | `html` | `html` 用 CSS 选择器；`json` 用点路径 |
-| `list` | 必填 | `container` + `fields`；多容器用 `containers: [a, b]`（与 `container` 二选一） |
+| `list` | 必填 | `container` + `fields`；多容器用 `containers: [a, b]`（与 `container` 二选一）；JSON 源容器写 `$` 表示根数组 / 根对象 |
 | `request` | GET | `{method, json / form}`；`method` 支持 GET / POST，请求体占位符按页填 |
 | `next` | 无 | `{selector, attr}`；不配就只抓一页 |
 | `detail` | 无 | `{url_from, fields}`；`url_from` 必须是列表字段 |
@@ -1018,6 +1021,82 @@ JSON 源可以直接在站点表单里编辑：数据源切到「JSON 接口」�
   剩余动作跳过、继续抓取
 - 界面站点编辑器的「页面动作 / 详情页动作」就是这两个键，填了会自动打开 JS 渲染
 - 只会做点击 / 滚动 / 输入这类页面操作，不执行任意 JS，也不碰验证码
+
+## 接口识别：HAR 导入与 probe
+
+很多「必须渲染」的页面，数据其实是页面自己调的一个 JSON 接口。直接抓接口比
+渲染整页快得多、稳得多，也不会因为改版丢了样式选择器。这一节的两个命令都做同一件事：
+**把浏览器已经成功发出的请求，变成 `source: json` 的站点配置**。
+
+### 方式一：HAR 导入（推荐，能带登录态）
+
+1. 浏览器里正常打开页面、登录、点到列表出来；
+2. F12 → Network → 右键任意请求 → **Save all as HAR with content**；
+3. 导入：
+
+```powershell
+# 先看有哪些 JSON 接口候选
+WebCrawler.exe --cli har capture.har --filter api.example.com
+
+# 选第 1 个候选写成站点 my_api（URL 上的页码会变成 {page}，页数上限 3）
+WebCrawler.exe --cli har capture.har --write my_api --pages 3
+
+# 只想先看看生成的 YAML，不写进 sites.yaml
+WebCrawler.exe --cli har capture.har --out my_api.yaml
+```
+
+### 方式二：probe 捕获（不用导 HAR）
+
+```powershell
+# 打开页面，等 3 秒，捕获它发出的 XHR / fetch JSON 接口
+WebCrawler.exe --cli probe "https://example.com/list" --wait 3
+
+# 选中第 2 个候选写成站点
+WebCrawler.exe --cli probe "https://example.com/list" --wait 3 --index 2 --write my_api
+```
+
+界面里也有入口：站点编辑器 →「识别接口（XHR）」，捕获后会弹出候选列表，
+选一个就自动把「数据源 = JSON 接口、容器、字段、请求头、POST 体」填进表单。
+
+### 生成出来的配置长这样
+
+```yaml
+my_api:
+  name: 接口 my_api
+  start_urls: ["https://api.example.com/list?page={page}&size=20"]
+  source: json
+  max_pages: 3
+  list:
+    container: data.list
+    fields:
+      id: id
+      title: title
+      owner.name: owner.name
+      stat.view: stat.view
+  headers:
+    x-sign: "abc"
+    accept: "application/json"
+  request:
+    method: POST
+    json:
+      page: "{page}"
+      size: 20
+  output: data/my_api
+```
+
+自动识别的规则：
+
+- 在响应 JSON 里找对象数组，取元素最多、字段最全的那个；根就是数组时容器写 `$`；
+- 标量字段直接取，嵌套对象展开成 `owner.name` 这种点路径，每层最多 15 个字段；
+- URL 里 `page` / `pn` / `pageNum` / `current` 等分页参数换成 `{page}`，
+  POST 体里同名字段也会换成 `{page}`，并自动把 `max_pages` 设成 `--pages`；
+- 保留 `x-*` 签名头与 `accept` / `referer` / `origin` / `content-type` 等必要请求头；
+- **Cookie / Authorization 默认不写进配置**——登录态建议用 `login` 或账号库
+  （DPAPI 加密），确实需要时再加 `--secrets`，注意那会把明文凭证写进 `sites.yaml`。
+
+边界：签名（WBI 之类）不会逆向；HAR 里没有响应正文（导出时没勾 content）、
+`base64` 压缩响应、非 JSON 响应都会跳过。需要点击才发请求的页面，先用 HAR
+方式（在浏览器里点一遍再导出）最稳。
 
 ## B 站公开接口怎么用
 
@@ -1214,12 +1293,13 @@ python -m unittest discover -s tests -t . -v
 - `test_api.py`：Bearer 鉴权、/health /sites /tasks /jobs、任务提交与参数校验、统计解析
 - `test_config_io.py`：配置导出 / 合并 / 覆盖 / 跳过、坏配置不落盘
 - `test_cli_admin.py`：`tasks` / `config` / `api` 命令与运行历史写入
+- `test_har.py`：JSON 结构推断、HAR 解析、请求头过滤、页码模板、站点生成与 CLI 写回
 - `test_mysql.py`：MySQL upsert（`ON DUPLICATE KEY UPDATE`）与无唯一键回退
 
 ### 系统体检
 
 ```powershell
-python tools\health_check.py            # 打包版、干净目录、12 个预设、登录、账号、动作、任务健康、配置导出、API 令牌、质量与变更历史、Excel
+python tools\health_check.py            # 打包版、干净目录、12 个预设、登录、账号、动作、接口捕获、HAR 导入、任务健康、配置导出、API 令牌、质量与变更历史、Excel
 python tools\health_check.py --scheduler # 额外创建/执行/删除一个真实 Windows 计划任务
 ```
 

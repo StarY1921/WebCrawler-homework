@@ -1,13 +1,13 @@
 # 系统体检报告
 
-- 时间：2026-11-19 00:33
-- 版本：1.33.0
+- 时间：2026-11-19 20:26
+- 版本：1.34.0
 - 打包版：D:\ForUse\use\code\web-crawler\WebCrawler\WebCrawler.exe
-- 结果：**33/33** 项通过（2 项跳过）
+- 结果：**35/35** 项通过（2 项跳过）
 
 | 结果 | 检查项 | 详情 |
 |---|---|---|
-| ✅ | 打包版版本号 | crawler 1.33.0 |
+| ✅ | 打包版版本号 | crawler 1.34.0 |
 | ✅ | 打包版 --smoke | exit=0 |
 | ✅ | 干净目录首次启动 | exit=0 config=True |
 | ⏭️ | 预设 quotes | 域名无法解析（本地 DNS / 上游问题，已跳过） |
@@ -32,6 +32,8 @@
 | ✅ | 账号导入与列表 | imports=[True, True] exit=0 |
 | ✅ | 账号保底切换 | exit=0 {"text": "ok"} |
 | ✅ | 页面动作点击加载更多 | exit=0 rows=3 |
+| ✅ | 接口捕获生成配置 | exit=0 rows=3 |
+| ✅ | HAR 导入识别接口 | exit=0 candidates=1 |
 | ✅ | 任务健康命令 | exit=0 tasks=1 |
 | ✅ | 站点配置导出 | exit=0 file=True |
 | ✅ | 本地 API 令牌 | exit=0 token_len=32 |

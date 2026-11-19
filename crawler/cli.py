@@ -426,6 +426,47 @@ def build_parser() -> argparse.ArgumentParser:
     config_cmd.add_argument("-c", "--config", **_COMMON_AFTER)
     config_cmd.add_argument("-v", "--verbose", action="store_true", default=argparse.SUPPRESS)
 
+    har = sub.add_parser("har", help="从浏览器导出的 HAR 文件生成站点配置（JSON 接口）")
+    har.add_argument("file", help="HAR 文件路径（Network 面板右键 Save all as HAR with content）")
+    har.add_argument(
+        "--filter", default="", help="只保留地址包含该子串的请求，如 api.example.com/list"
+    )
+    har.add_argument("--limit", type=int, default=10, help="最多列出几个候选（默认 10）")
+    har.add_argument("--json", action="store_true", help="以 JSON 输出候选")
+    har.add_argument("--write", metavar="KEY", help="把候选写成站点并合并进 sites.yaml")
+    har.add_argument("--out", metavar="FILE", help="把候选写成独立的 YAML 站点文件")
+    har.add_argument("--index", type=int, default=1, help="选第几个候选（从 1 开始，默认 1）")
+    har.add_argument("--pages", type=int, default=1, help="地址带 {page} 时的页数上限")
+    har.add_argument(
+        "--secrets", action="store_true", help="保留 Cookie / Authorization 请求头"
+    )
+    har.add_argument("--name", help="站点显示名称")
+    har.add_argument("-c", "--config", **_COMMON_AFTER)
+    har.add_argument("-v", "--verbose", action="store_true", default=argparse.SUPPRESS)
+
+    probe = sub.add_parser(
+        "probe", help="用系统浏览器打开页面，捕获 XHR / JSON 接口并生成站点配置"
+    )
+    probe.add_argument("url", help="要打开的页面地址")
+    probe.add_argument(
+        "--wait", type=float, default=2.0, help="页面加载后额外等待秒数（默认 2）"
+    )
+    probe.add_argument(
+        "--filter", default="", help="只保留地址包含该子串的请求"
+    )
+    probe.add_argument("--limit", type=int, default=10, help="最多列出几个候选（默认 10）")
+    probe.add_argument("--json", action="store_true", help="以 JSON 输出候选")
+    probe.add_argument("--write", metavar="KEY", help="把候选写成站点并合并进 sites.yaml")
+    probe.add_argument("--out", metavar="FILE", help="把候选写成独立的 YAML 站点文件")
+    probe.add_argument("--index", type=int, default=1, help="选第几个候选（从 1 开始）")
+    probe.add_argument("--pages", type=int, default=1, help="地址带 {page} 时的页数上限")
+    probe.add_argument(
+        "--secrets", action="store_true", help="保留 Cookie / Authorization 请求头"
+    )
+    probe.add_argument("--name", help="站点显示名称")
+    probe.add_argument("-c", "--config", **_COMMON_AFTER)
+    probe.add_argument("-v", "--verbose", action="store_true", default=argparse.SUPPRESS)
+
     return parser
 
 
@@ -473,6 +514,10 @@ def main(argv: Optional[list[str]] = None) -> int:
         return _cmd_api(args)
     if args.command == "config":
         return _cmd_config(args)
+    if args.command == "har":
+        return _cmd_har(args)
+    if args.command == "probe":
+        return _cmd_probe(args)
 
     try:
         site = config.get(args.site)
@@ -639,6 +684,180 @@ def _cmd_config(args: argparse.Namespace) -> int:
     except OSError as exc:
         print(f"读写失败：{exc}", file=sys.stderr)
         return 1
+
+
+def _candidates_json(candidates: List[Any]) -> List[Dict[str, Any]]:
+    return [
+        {
+            "url": item.url,
+            "method": item.method,
+            "status": item.status,
+            "container": item.container,
+            "fields": list(item.fields),
+            "items": item.item_count,
+            "request_body": (
+                "json"
+                if item.request_json is not None
+                else ("form" if item.request_form is not None else "")
+            ),
+        }
+        for item in candidates
+    ]
+
+
+def _emit_candidates(candidates: List[Any], args: argparse.Namespace) -> int:
+    """打印接口候选；带 --write / --out 时把选中的一条写成站点配置。"""
+    from .har import (
+        HarError,
+        build_site_dict,
+        default_key,
+        format_candidates,
+        write_site,
+    )
+
+    needle = str(getattr(args, "filter", "") or "").strip().lower()
+    if needle:
+        candidates = [item for item in candidates if needle in item.url.lower()]
+    limit = max(1, int(getattr(args, "limit", 10) or 10))
+    candidates = candidates[:limit]
+
+    if getattr(args, "json", False):
+        print(
+            json.dumps(
+                {"candidates": _candidates_json(candidates)},
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+    else:
+        print(format_candidates(candidates))
+
+    dest_key = str(getattr(args, "write", "") or "").strip()
+    out_path = str(getattr(args, "out", "") or "").strip()
+    if not dest_key and not out_path:
+        return 0 if candidates else 1
+    if not candidates:
+        print("没有候选可写，未生成配置。", file=sys.stderr)
+        return 1
+
+    index = max(1, min(int(getattr(args, "index", 1) or 1), len(candidates)))
+    chosen = candidates[index - 1]
+    key = dest_key or default_key(chosen)
+    try:
+        site = build_site_dict(
+            chosen,
+            key,
+            name=str(getattr(args, "name", "") or ""),
+            pages=int(getattr(args, "pages", 1) or 1),
+            secrets=bool(getattr(args, "secrets", False)),
+        )
+        if out_path:
+            import yaml
+
+            target = Path(out_path)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(
+                yaml.safe_dump(
+                    {"sites": {key: site}}, allow_unicode=True, sort_keys=False
+                ),
+                encoding="utf-8",
+            )
+            print(f"已写入 {target}（站点 {key}）；确认后可用 crawler config import 合并")
+        else:
+            summary = write_site(Path(str(args.config)), key, site)
+            print(
+                f"已写入站点 {key}：新增 {summary['added']} / 覆盖 "
+                f"{summary['updated']}；当前共 {summary['total']} 个站点"
+            )
+    except (HarError, ConfigError, OSError) as exc:
+        print(f"生成配置失败：{exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _cmd_har(args: argparse.Namespace) -> int:
+    from .har import HarError, load_har
+
+    try:
+        candidates = load_har(
+            Path(str(args.file)), secrets=bool(getattr(args, "secrets", False))
+        )
+    except HarError as exc:
+        print(f"HAR 读取失败：{exc}", file=sys.stderr)
+        return 1
+    if not candidates:
+        print(
+            "HAR 里没有可用的 JSON 响应：确认导出时勾了「with content」，"
+            "且页面确实调用了 JSON 接口。",
+            file=sys.stderr,
+        )
+        return 1
+    return _emit_candidates(candidates, args)
+
+
+def _cmd_probe(args: argparse.Namespace) -> int:
+    from .cdp import BrowserError, CDPBrowser
+    from .har import analyze_response
+
+    url = str(getattr(args, "url", "") or "").strip()
+    if not url.startswith(("http://", "https://")):
+        print("probe 需要一个 http(s) 地址", file=sys.stderr)
+        return 2
+    wait_ms = max(0, int(float(getattr(args, "wait", 2.0) or 0) * 1000))
+    try:
+        browser = CDPBrowser(headless=True, timeout=30)
+        try:
+            browser.navigate(
+                url,
+                wait_until="domcontentloaded",
+                timeout=30,
+                render_wait=wait_ms,
+                capture=True,
+            )
+            captured = browser.captured_json()
+        finally:
+            browser.close()
+    except BrowserError as exc:
+        print(f"打开页面失败：{exc}", file=sys.stderr)
+        return 1
+
+    candidates = []
+    for item in captured:
+        headers = item.get("headers") or {}
+        mime = ""
+        for name, value in headers.items():
+            if str(name).lower() == "content-type":
+                mime = str(value)
+                break
+        candidate = analyze_response(
+            str(item.get("url", "")),
+            item.get("payload"),
+            method=str(item.get("method") or "GET"),
+            status=int(item.get("status") or 200),
+            headers=headers,
+            body_mime=mime,
+            body_text=str(item.get("post_data") or ""),
+            secrets=bool(getattr(args, "secrets", False)),
+            origin="probe",
+        )
+        if candidate is not None:
+            candidates.append(candidate)
+    seen: set[tuple[str, str]] = set()
+    unique = []
+    for item in sorted(candidates, key=lambda row: row.score, reverse=True):
+        marker = (item.method, item.url)
+        if marker in seen:
+            continue
+        seen.add(marker)
+        unique.append(item)
+    if not unique:
+        print(
+            "没有捕获到 JSON 接口。页面可能还没发请求：试 `--wait 5`；"
+            "需要点一下才加载的页面，先用 `har` 导入更稳。",
+            file=sys.stderr,
+        )
+        return 1
+    return _emit_candidates(unique, args)
 
 
 def _cmd_list(config: AppConfig) -> int:

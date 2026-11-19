@@ -17,9 +17,9 @@
 
 ## 1. 当前基线（2026-11-08）
 
-- 版本：`1.33.0`（2026-11-19）：运行历史窗口与近 7 天汇总、任务健康 Webhook 巡检、
-  API 只读监控页；1.32.0 的运行历史 / API / 配置迁移保持不变。
-- 下一版：`1.33.1`（修复与完善）；不兼容改动才升 `2.0.0`。
+- 版本：`1.34.0`（2026-11-19）：接口识别（HAR 导入 / probe 捕获 / 界面识别接口）、
+  JSON 根容器 `$`、页码自动模板化；运行历史与告警保持 1.33.0。
+- 下一版：`1.34.1`（修复与完善）；不兼容改动才升 `2.0.0`。
 - 入口：`launcher_gui.py`（统一入口：默认图形界面，`--cli` 命令行）；成品在 `WebCrawler/`。
 - 内核：`crawler/config.py` → `fetcher.py` → `parser.py` → `spider.py` → `pipeline.py` / `storage.py` / `storage_mysql.py`；界面在 `crawler/ui/`，只调用内核 API。
 - B 站：`crawler/bilibili.py` 负责匿名 buvid 获取与风控识别，`Fetcher` 在首次请求
@@ -52,6 +52,11 @@
   界面变更窗口左侧时间线读取。
 - 配置迁移：`crawler/config_io.py` 导出 / 导入 `defaults + sites`，
   `--keep-existing` / `--replace` 两种策略，写回前用临时目录跑 `load_config` 验证。
+- 接口识别：`crawler/har.py` 负责「JSON 响应 → 站点配置」的结构推断
+  （条目数组 / 点路径字段 / 分页参数 / 请求头过滤 / `$` 根容器），
+  HAR 与 probe 共用；`crawler/cdp.py` 的 `navigate(capture=True)` 记录
+  XHR / fetch 响应并通过 `Network.getResponseBody` 取正文。
+  CLI 是 `har` / `probe`，界面入口在站点编辑器「识别接口（XHR）」。
 - 一句话建任务：`crawler/task_intent.py` 用本地规则解析频率 / 时间 / 站点 / 关键词 / 告警，
   `crawler/ui/task_confirm.py` 负责预填确认；创建仍走 `crawler/scheduler.py`，不调用大模型。
 - 一键抓：`crawler/ui/quick_crawl.py` 负责 URL 输入、自动识别与候选选择；识别逻辑复用
@@ -1349,6 +1354,41 @@
   - 任务健康告警需要用户自己把 `tasks --webhook` 注册成计划任务，
     界面里还没有“建巡检任务”的快捷入口；
   - 近 7 天汇总是简单累加，没有按站点/来源拆分图表。
+
+### 2026-11-19 · 接口识别（1.34.0）
+
+- **目标**：负责人问「能不能加强爬的能力」，选了 A「接口增强」：把 JS 页面
+  里的 JSON 接口直接变成站点配置，少走整页渲染。
+- **做了什么**：
+  - `crawler/har.py`：解析 HAR / 单条响应，推断条目数组（优先元素多、字段全）、
+    字段点路径（嵌套对象展开一层，最多 15 个）、分页参数、请求头、POST 体；
+    生成 `source: json` 站点，写回前用 `config_io.import_config` 校验。
+  - `crawler/cdp.py`：`navigate(capture=True)` 记录 XHR / fetch JSON 响应，
+    用 `Network.getResponseBody` 取正文；`captured_json()` 交给调用方分析。
+  - CLI `har` / `probe`：候选表 + `--json`，`--write` 合并进配置，
+    `--out` 先导出 YAML，`--filter` / `--index` / `--pages` / `--secrets`。
+  - 界面：站点编辑器「识别接口（XHR）」按钮 + `ApiPickDialog` 候选列表，
+    选中后回填数据源 / 容器 / 字段 / 输出，并把 request / headers 留在
+    `_base_site` 里，保存时一并写入。
+  - `parser.json_path` 支持 `$`（根数组 / 根对象），否则根数组接口没法配置。
+- **关键决定**：
+  - 不逆向签名（WBI 等）：只复现浏览器已成功发出的请求，`--secrets` 才带
+    Cookie / Authorization，默认不把明文凭证写进 YAML；
+  - HAR 与 probe 共用同一套分析代码，避免两套推断逻辑飘移；
+  - 分页只认常见参数名且值是数字，不猜 offset / limit 语义，避免生成错误翻页；
+  - 页面需要点击才发请求时，建议 HAR（浏览器里点完再导出），probe 只等不点。
+- **验证**：
+  - 594 个离线测试通过（新增 23 个）；GUI 探针验证候选窗口与表单回填
+    （request / headers 未丢）。
+  - 体检新增「接口捕获生成配置」「HAR 导入识别接口」，在本地服务上
+    probe 生成配置后真跑一次（3 条），HAR 导入校验容器与条数；
+    本次 35 项通过、2 个外网预设因 DNS 跳过。
+  - ruff 全绿，源码与打包版 `--smoke` 退出码 0。
+- **未决 / 下次入口**：
+  - 带签名 / 一次性 token 的接口仍需要人工处理，工具只做复现；
+  - probe 不会替人点击，需要交互的页面仍要 HAR 或先配 render + actions；
+  - 界面回填后 JSON 源的页数仍被固定为 1（编辑器既有行为），多页请在 CLI
+    用 `--pages` 生成，或手改 YAML 的 `max_pages`。
 
 ### 条目模板
 

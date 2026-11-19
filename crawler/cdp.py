@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import os
@@ -280,6 +281,11 @@ class CDPBrowser:
         self._final_url = ""
         self._inflight: set[str] = set()
         self._started = False
+        # 接口捕获：navigate(capture=True) 时记录 XHR / fetch 的 JSON 响应
+        self._capture = False
+        self._requests: dict[str, dict] = {}
+        self._json_responses: list[dict] = []
+        self._captured: list[dict] = []
 
     # ----- 生命周期 -----
 
@@ -496,22 +502,58 @@ class CDPBrowser:
     # ----- 事件处理 -----
 
     def _on_response(self, params: dict) -> None:
-        if params.get("type") != "Document":
+        if params.get("type") == "Document":
+            frame_id = params.get("frameId") or ""
+            if self._frame_id and frame_id and frame_id != self._frame_id:
+                return
+            response = params.get("response") or {}
+            status = response.get("status")
+            if isinstance(status, int):
+                self._status = status
+            if response.get("url"):
+                self._final_url = str(response["url"])
+            if not self._capture:
+                return
+        if not self._capture:
             return
-        frame_id = params.get("frameId") or ""
-        if self._frame_id and frame_id and frame_id != self._frame_id:
-            return
+
+        # 接口捕获：XHR / fetch（以及直接打开 JSON 地址时的 Document）都记下来，
+        # 页面稳定后再按 requestId 取响应正文。
         response = params.get("response") or {}
-        status = response.get("status")
-        if isinstance(status, int):
-            self._status = status
-        if response.get("url"):
-            self._final_url = str(response["url"])
+        mime = str(response.get("mimeType") or "").lower()
+        url = str(response.get("url") or "")
+        if "json" not in mime and not url.split("?")[0].lower().endswith(".json"):
+            return
+        request_id = str(params.get("requestId") or "")
+        if not request_id:
+            return
+        self._json_responses.append(
+            {
+                "request_id": request_id,
+                "url": url,
+                "status": int(response.get("status") or 200),
+                "mime": mime,
+            }
+        )
+        if len(self._json_responses) > 200:
+            del self._json_responses[:-100]
 
     def _on_request(self, params: dict) -> None:
         request_id = params.get("requestId")
-        if request_id:
-            self._inflight.add(str(request_id))
+        if not request_id:
+            return
+        self._inflight.add(str(request_id))
+        if not self._capture:
+            return
+        request = params.get("request") or {}
+        self._requests[str(request_id)] = {
+            "method": str(request.get("method") or "GET").upper(),
+            "headers": request.get("headers") or {},
+            "post_data": request.get("postData") or "",
+        }
+        if len(self._requests) > 400:
+            for old_key in list(self._requests)[:200]:
+                self._requests.pop(old_key, None)
 
     def _on_loading_done(self, params: dict) -> None:
         request_id = params.get("requestId")
@@ -596,10 +638,16 @@ class CDPBrowser:
         wait_selector: str = "",
         render_wait: int = 0,
         actions: Sequence[PageAction] = (),
+        capture: bool = False,
     ) -> PageResult:
         self.start()
         assert self.session is not None
         total_timeout = max(5.0, timeout if timeout is not None else self.timeout)
+
+        self._capture = bool(capture)
+        self._requests = {}
+        self._json_responses = []
+        self._captured = []
 
         self._status = None
         self._final_url = url
@@ -658,7 +706,48 @@ class CDPBrowser:
         except BrowserError:
             final_url = self._final_url or url
         html = self._evaluate("document.documentElement.outerHTML") or ""
+        if self._capture:
+            self._captured = self._collect_json_bodies()
         return PageResult(url=final_url, status=self._status or 200, html=str(html))
+
+    def _collect_json_bodies(self) -> list[dict]:
+        """把捕获到的 JSON 响应正文取回来；单条失败只跳过。"""
+        assert self.session is not None
+        results: list[dict] = []
+        for item in self._json_responses[-40:]:
+            try:
+                data = self.session.call(
+                    "Network.getResponseBody",
+                    {"requestId": item["request_id"]},
+                    timeout=min(10.0, self.timeout),
+                )
+            except BrowserError:
+                continue
+            body = data.get("body") or ""
+            if data.get("base64Encoded"):
+                try:
+                    body = base64.b64decode(body).decode("utf-8", "replace")
+                except (ValueError, TypeError):
+                    continue
+            try:
+                payload = json.loads(body)
+            except (TypeError, ValueError):
+                continue
+            request = self._requests.get(item["request_id"], {})
+            results.append(
+                {
+                    **item,
+                    "method": str(request.get("method") or "GET"),
+                    "headers": request.get("headers") or {},
+                    "post_data": str(request.get("post_data") or ""),
+                    "payload": payload,
+                }
+            )
+        return results
+
+    def captured_json(self) -> list[dict]:
+        """最近一次 navigate(capture=True) 捕获到的 JSON 响应。"""
+        return list(self._captured)
 
     # ----- 登录态 -----
 

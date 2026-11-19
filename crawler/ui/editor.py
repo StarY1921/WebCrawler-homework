@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import re
 import tempfile
+import threading
 import tkinter as tk
 from pathlib import Path
 from tkinter import messagebox, ttk
@@ -1126,6 +1127,107 @@ class _FieldCleanDialog(tk.Toplevel):
 # ---------------------------------------------------------------------------
 
 
+class ApiPickDialog(tk.Toplevel):
+    """从页面捕获到的 JSON 接口里挑一个，回填成 json 站点表单。"""
+
+    def __init__(self, master: tk.Misc, candidates: List[Any], on_pick: Callable[[Any], None]) -> None:
+        super().__init__(master)
+        self._candidates = list(candidates)
+        self._on_pick = on_pick
+        self.title("识别接口")
+        self.configure(bg=BG)
+        self.geometry("820x460")
+        self.minsize(720, 380)
+        self.transient(master.winfo_toplevel())
+        self.grab_set()
+
+        outer = tk.Frame(self, bg=BG, padx=16, pady=14)
+        outer.pack(fill="both", expand=True)
+        wrap = card(outer)
+        wrap.pack(fill="both", expand=True)
+        shell = tk.Frame(wrap, bg=CARD)
+        shell.pack(fill="both", expand=True, padx=CARD_X, pady=CARD_Y)
+
+        head = tk.Frame(shell, bg=CARD)
+        head.pack(fill="x")
+        section_label(head, "页面里的 JSON 接口", "XHR").pack(side="left")
+        tk.Label(
+            head,
+            text=f"共 {len(self._candidates)} 个候选",
+            font=FONT_SMALL,
+            fg=FAINT,
+            bg=CARD,
+        ).pack(side="right")
+
+        list_wrap = tk.Frame(shell, bg=CARD)
+        list_wrap.pack(fill="both", expand=True, pady=(8, 8))
+        self._listbox = tk.Listbox(
+            list_wrap,
+            bg=INPUT_BG,
+            fg=TEXT,
+            selectbackground=INPUT_BG,
+            selectforeground=TEXT,
+            highlightthickness=1,
+            highlightbackground=BORDER,
+            bd=0,
+            font=FONT_SMALL,
+            activestyle="none",
+            height=8,
+        )
+        bar = scrollbar(list_wrap, self._listbox.yview)
+        self._listbox.configure(yscrollcommand=bar.set)
+        bar.pack(side="right", fill="y")
+        self._listbox.pack(side="left", fill="both", expand=True)
+        for index, item in enumerate(self._candidates, start=1):
+            self._listbox.insert(
+                "end",
+                f"{index}. {item.method} · {item.item_count} 条 · "
+                f"{item.container} · {item.url[:90]}",
+            )
+        self._listbox.bind("<<ListboxSelect>>", self._on_select)
+
+        self._detail_var = tk.StringVar(value="选中一个候选看字段明细")
+        tk.Label(
+            shell,
+            textvariable=self._detail_var,
+            font=FONT_SMALL,
+            fg=MUTED,
+            bg=CARD,
+            anchor="w",
+            justify="left",
+            wraplength=740,
+        ).pack(fill="x", pady=(0, 8))
+
+        footer = tk.Frame(shell, bg=CARD)
+        footer.pack(fill="x")
+        primary_button(footer, "使用选中接口", self._pick).pack(side="left")
+        ghost_button(footer, "取消", self.destroy).pack(side="left", padx=(10, 0))
+        self.bind("<Escape>", lambda _e: self.destroy())
+        if self._candidates:
+            self._listbox.selection_set(0)
+            self._on_select()
+
+    def _on_select(self, _event=None) -> None:
+        selection = self._listbox.curselection()
+        if not selection:
+            return
+        item = self._candidates[int(selection[0])]
+        request = "POST" if item.method == "POST" else "GET"
+        self._detail_var.set(
+            f"{request} {item.url}\n容器 {item.container} · "
+            f"字段 {', '.join(item.fields[:8])}"
+            + ("…" if len(item.fields) > 8 else "")
+        )
+
+    def _pick(self) -> None:
+        selection = self._listbox.curselection()
+        if not selection:
+            return
+        item = self._candidates[int(selection[0])]
+        self.destroy()
+        self._on_pick(item)
+
+
 class SiteEditor(tk.Toplevel):
     """Create or edit a full site entry in sites.yaml."""
 
@@ -1296,6 +1398,10 @@ class SiteEditor(tk.Toplevel):
             detect_row, "从网址自动识别列表", self._autodetect
         )
         self._detect_btn.pack(side="left")
+        self._api_btn = soft_button(
+            detect_row, "识别接口（XHR）", self._probe_api
+        )
+        self._api_btn.pack(side="left", padx=(10, 0))
         self._detect_hint = tk.Label(
             detect_row,
             text="抓一次页面，自动猜容器和字段",
@@ -1503,6 +1609,8 @@ class SiteEditor(tk.Toplevel):
             if picker is not None:
                 picker.grid_remove()
             self._detect_btn.configure(state="disabled")
+            if getattr(self, "_api_btn", None) is not None:
+                self._api_btn.configure(state="disabled")
             self._detect_hint.configure(text="JSON 源用点路径，不做页面识别")
             if self._optional.winfo_manager():
                 self._optional.pack_forget()
@@ -1529,6 +1637,8 @@ class SiteEditor(tk.Toplevel):
             if picker is not None:
                 picker.grid()
             self._detect_btn.configure(state="normal")
+            if getattr(self, "_api_btn", None) is not None:
+                self._api_btn.configure(state="normal")
             self._detect_hint.configure(text="抓一次页面，自动猜容器和字段")
             if not self._optional.winfo_manager():
                 self._optional.pack(fill="x", before=self._extra_wrap)
@@ -1815,6 +1925,146 @@ class SiteEditor(tk.Toplevel):
         if next_selector:
             self.vars["next_selector"].set(next_selector)
             self.vars["next_attr"].set("href")
+
+    # ----- 接口识别（XHR） -----
+
+    def _probe_api(self) -> None:
+        """打开页面，捕获它自己发出的 JSON 请求；选中后回填成 json 站点。"""
+        raw = self.vars["start_urls"].get()
+        urls = [u.strip() for u in re.split(r"[\n,]+", raw) if u.strip()]
+        if not urls or not urls[0].startswith(("http://", "https://")):
+            messagebox.showinfo(
+                "先填网址",
+                "先在「起始 URL」里填一个页面地址（http/https），再点「识别接口」。",
+                parent=self,
+            )
+            return
+        if getattr(self, "_api_busy", False):
+            return
+        url = urls[0]
+        self._api_busy = True
+        self._api_result: Dict[str, Any] = {}
+        self._detect_hint.configure(text="正在打开页面，捕获 JSON 接口…")
+
+        def worker() -> None:
+            from ..cdp import BrowserError, CDPBrowser
+            from ..har import analyze_response
+
+            try:
+                browser = CDPBrowser(headless=True, timeout=30)
+                try:
+                    browser.navigate(
+                        url,
+                        wait_until="domcontentloaded",
+                        timeout=30,
+                        render_wait=2500,
+                        capture=True,
+                    )
+                    captured = browser.captured_json()
+                finally:
+                    browser.close()
+            except BrowserError as exc:
+                self._api_result["error"] = str(exc)
+                return
+            except Exception as exc:  # noqa: BLE001 - 界面里给出可读信息
+                self._api_result["error"] = f"捕获失败：{exc}"
+                return
+
+            candidates = []
+            for item in captured:
+                headers = item.get("headers") or {}
+                mime = ""
+                for name, value in headers.items():
+                    if str(name).lower() == "content-type":
+                        mime = str(value)
+                        break
+                candidate = analyze_response(
+                    str(item.get("url", "")),
+                    item.get("payload"),
+                    method=str(item.get("method") or "GET"),
+                    status=int(item.get("status") or 200),
+                    headers=headers,
+                    body_mime=mime,
+                    body_text=str(item.get("post_data") or ""),
+                    origin="probe",
+                )
+                if candidate is not None:
+                    candidates.append(candidate)
+            seen: set[tuple[str, str]] = set()
+            unique = []
+            for candidate in sorted(candidates, key=lambda row: row.score, reverse=True):
+                marker = (candidate.method, candidate.url)
+                if marker in seen:
+                    continue
+                seen.add(marker)
+                unique.append(candidate)
+            self._api_result["candidates"] = unique
+
+        threading.Thread(target=worker, daemon=True).start()
+        self.after(250, self._poll_api)
+
+    def _poll_api(self) -> None:
+        if not self.winfo_exists():
+            return
+        if self._api_result.get("error"):
+            self._api_busy = False
+            self._detect_hint.configure(text="抓一次页面，自动猜容器和字段")
+            messagebox.showerror("识别接口失败", str(self._api_result["error"]), parent=self)
+            return
+        candidates = self._api_result.get("candidates")
+        if candidates is None:
+            self.after(250, self._poll_api)
+            return
+        self._api_busy = False
+        self._detect_hint.configure(
+            text=f"捕获到 {len(candidates)} 个 JSON 接口" if candidates
+            else "没捕获到 JSON 接口"
+        )
+        if not candidates:
+            messagebox.showinfo(
+                "没发现接口",
+                "页面没有发出 JSON 请求。\n\n"
+                "需要点击「加载更多」或登录后才发请求的页面，建议：\n"
+                "· 浏览器 F12 → Network 里操作一遍，导出 HAR，用命令 crawler har 导入；\n"
+                "· 或在站点配置里用 render + actions 先点再抓。",
+                parent=self,
+            )
+            return
+        if len(candidates) == 1:
+            self._apply_api_candidate(candidates[0])
+            return
+        ApiPickDialog(self, candidates, self._apply_api_candidate)
+
+    def _apply_api_candidate(self, candidate: Any) -> None:
+        """把选中的接口填进表单；request / headers 这类表单没有的键留在 base 里。"""
+        from ..har import build_site_dict, default_key
+
+        key = (self.vars["key"].get() or "").strip() or default_key(candidate)
+        name = (self.vars["name"].get() or "").strip()
+        site = build_site_dict(candidate, key, name=name, pages=1)
+        values = form_values_from_site(key, site)
+        self._source_var.set("JSON 接口")
+        self._on_source_change()
+        text = self.vars["start_urls"]
+        text.delete("1.0", "end")
+        text.insert("1.0", values["start_urls"])
+        self.vars["container"].set(values["container"])
+        self.list_fields.set_rows(values["list_fields"])
+        self.vars["output"].set(values["output"])
+        if not name:
+            self.vars["name"].set(key)
+        merged = dict(self._base_site or {})
+        merged.update(site)
+        self._base_site = merged
+        self._detect_hint.configure(
+            text=f"已填入 {candidate.container} · {len(candidate.fields)} 个字段"
+        )
+        messagebox.showinfo(
+            "已填入接口",
+            "接口已填进表单；保存前建议点「检查选择器」验证条数。\n"
+            "请求头 / POST 体会在保存时一并写入。",
+            parent=self,
+        )
 
     def _validate_selectors(self) -> None:
         """Build a temporary SiteConfig from the form and run a one-page check."""

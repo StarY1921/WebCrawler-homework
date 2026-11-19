@@ -59,10 +59,33 @@ class State:
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        content_type = "text/html; charset=utf-8"
         if self.path.startswith("/login"):
             body = b"<html>login</html>"
             self.send_response(200)
             self.send_header("Set-Cookie", "sid=health; Path=/")
+        elif self.path.startswith("/api/items"):
+            body = json.dumps(
+                {
+                    "code": 0,
+                    "data": {
+                        "list": [
+                            {"id": 1, "title": "a"},
+                            {"id": 2, "title": "b"},
+                            {"id": 3, "title": "c"},
+                        ]
+                    },
+                }
+            ).encode("utf-8")
+            content_type = "application/json; charset=utf-8"
+            self.send_response(200)
+        elif self.path.startswith("/probe"):
+            body = b"""<html><body><h1>probe</h1><script>
+fetch('/api/items').then(function (r) { return r.json(); }).then(function () {
+  document.title = 'loaded';
+});
+</script></body></html>"""
+            self.send_response(200)
         elif self.path.startswith("/data"):
             ok = "sid=health" in (self.headers.get("Cookie") or "")
             text = "scheduled" if "oid=scheduled" in self.path else "secret"
@@ -120,7 +143,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         else:
             body = b"nope"
             self.send_response(404)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -477,6 +500,133 @@ def check_page_actions() -> Result:
         if tail:
             detail += " | " + tail[-1][:100]
     return Result("页面动作点击加载更多", proc.returncode == 0 and rows == 3, detail)
+
+
+def check_api_capture() -> list[Result]:
+    """接口识别：probe 捕获页面 XHR 生成配置，HAR 导入识别 JSON 接口。"""
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    folder = OUT / "api-capture"
+    if folder.exists():
+        shutil.rmtree(folder)
+    config_dir = folder / "config"
+    config_dir.mkdir(parents=True)
+    config = config_dir / "sites.yaml"
+    config.write_text(
+        """sites:
+  keep:
+    name: 占位
+    start_urls: ["https://example.com/"]
+    list:
+      container: "div.item"
+      fields:
+        t: "span"
+""",
+        encoding="utf-8",
+    )
+    results: list[Result] = []
+    try:
+        proc = run(
+            [
+                str(EXE), "--cli", "probe", f"http://127.0.0.1:{port}/probe",
+                "--wait", "3", "--write", "probed", "-c", str(config),
+            ],
+            cwd=folder,
+            timeout=180,
+        )
+        probe_ok = proc.returncode == 0 and "已写入站点 probed" in (
+            proc.stdout or ""
+        )
+        rows = 0
+        if probe_ok:
+            run_proc = run(
+                [str(EXE), "--cli", "-c", str(config), "run", "probed", "-f", "jsonl"],
+                cwd=folder,
+            )
+            out_file = folder / "data" / "probed.jsonl"
+            rows = (
+                len(out_file.read_text(encoding="utf-8").splitlines())
+                if out_file.is_file()
+                else 0
+            )
+            probe_ok = run_proc.returncode == 0 and rows == 3
+        results.append(
+            Result(
+                "接口捕获生成配置",
+                probe_ok,
+                f"exit={proc.returncode} rows={rows}",
+            )
+        )
+
+        har_file = folder / "capture.har"
+        har_file.write_text(
+            json.dumps(
+                {
+                    "log": {
+                        "entries": [
+                            {
+                                "request": {
+                                    "url": f"http://127.0.0.1:{port}/api/items",
+                                    "method": "GET",
+                                    "headers": [
+                                        {
+                                            "name": "X-Health",
+                                            "value": "1",
+                                        }
+                                    ],
+                                },
+                                "response": {
+                                    "status": 200,
+                                    "content": {
+                                        "mimeType": "application/json",
+                                        "text": json.dumps(
+                                            {
+                                                "data": {
+                                                    "list": [
+                                                        {"id": 1, "title": "a"},
+                                                        {"id": 2, "title": "b"},
+                                                    ]
+                                                }
+                                            }
+                                        ),
+                                    },
+                                },
+                            }
+                        ]
+                    }
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        har_proc = run(
+            [
+                str(EXE), "--cli", "har", str(har_file), "--json",
+                "-c", str(config),
+            ],
+            cwd=folder,
+        )
+        try:
+            candidates = json.loads(har_proc.stdout or "{}").get("candidates") or []
+        except ValueError:
+            candidates = []
+        ok = (
+            har_proc.returncode == 0
+            and bool(candidates)
+            and candidates[0].get("container") == "data.list"
+            and candidates[0].get("items") == 2
+        )
+        results.append(
+            Result(
+                "HAR 导入识别接口",
+                ok,
+                f"exit={har_proc.returncode} candidates={len(candidates)}",
+            )
+        )
+    finally:
+        server.shutdown()
+    return results
 
 
 def check_admin_cli() -> list[Result]:
@@ -971,6 +1121,7 @@ def main() -> int:
     results.extend(check_multi_post())
     results.extend(check_accounts_fallback())
     results.append(check_page_actions())
+    results.extend(check_api_capture())
     results.extend(check_admin_cli())
     results.append(check_quality_report())
     results.append(check_config_static())
