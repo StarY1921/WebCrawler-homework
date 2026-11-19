@@ -1,0 +1,32 @@
+id: quotes_xpath
+name: 名言练习站（XPath 版）
+category: 练习
+description: '和 quotes 一样的目标，但容器与字段都用 XPath 写，演示 xpath: 前缀与 text() 取值。'
+tags:
+- 静态页
+- XPath
+- 进阶
+requires: []
+site:
+  name: 名言（XPath 演示）
+  start_urls:
+  - https://quotes.toscrape.com/
+  list:
+    container: xpath://div[@class='quote']
+    fields:
+      text:
+        selector: xpath:.//span[@class='text']/text()
+      author:
+        selector: xpath:.//small[@class='author']/text()
+      tags:
+        selector: xpath:.//div[@class='tags']//a/text()
+        multiple: true
+        join: ' | '
+  next:
+    selector: xpath://li[@class='next']/a
+    attr: href
+  max_pages: 2
+  unique_by:
+  - text
+  - author
+  output: data/quotes_xpath

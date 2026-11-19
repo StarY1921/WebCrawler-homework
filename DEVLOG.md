@@ -17,9 +17,9 @@
 
 ## 1. 当前基线（2026-11-08）
 
-- 版本：`1.35.0`（2026-11-19）：XPath / iframe / Shadow DOM、附件下载、
-  请求头预设、严格限速、连续失败熔断；接口识别保持 1.34.0。
-- 下一版：`1.35.1`（修复与完善）；不兼容改动才升 `2.0.0`。
+- 版本：`1.36.0`（2026-11-19）：站点模板市场（8 个内置模板 + 导入 / 导出 +
+  一键添加）；抓取增强保持 1.35.0。
+- 下一版：`1.36.1`（修复与完善）；不兼容改动才升 `2.0.0`。
 - 入口：`launcher_gui.py`（统一入口：默认图形界面，`--cli` 命令行）；成品在 `WebCrawler/`。
 - 内核：`crawler/config.py` → `fetcher.py` → `parser.py` → `spider.py` → `pipeline.py` / `storage.py` / `storage_mysql.py`；界面在 `crawler/ui/`，只调用内核 API。
 - B 站：`crawler/bilibili.py` 负责匿名 buvid 获取与风控识别，`Fetcher` 在首次请求
@@ -63,6 +63,10 @@
   `crawler/download.py` 负责附件下载与命名；`Fetcher` 支持
   `header_preset`、`strict_delay` 与 `get_bytes`；`Spider` 的
   `max_consecutive_errors` 触发熔断（`CrawlAborted`）。
+- 模板市场：`crawler/templates.py` 定义模板格式（id / 名称 / 分类 / 标签 /
+  requires / site）与加载 / 过滤 / 安装 / 导入导出；内置模板在
+  `assets/templates/*.yaml`，用户模板在 `data/templates/`（同名覆盖）；
+  界面 `crawler/ui/template_market.py`，入口在站点库头部「模板市场」。
 - 一句话建任务：`crawler/task_intent.py` 用本地规则解析频率 / 时间 / 站点 / 关键词 / 告警，
   `crawler/ui/task_confirm.py` 负责预填确认；创建仍走 `crawler/scheduler.py`，不调用大模型。
 - 一键抓：`crawler/ui/quick_crawl.py` 负责 URL 输入、自动识别与候选选择；识别逻辑复用
@@ -1434,6 +1438,39 @@
   - XPath 只支持单文档，不处理命名空间前缀（svg 等需要 `local-name()`）；
   - Shadow DOM 合并只展开一层 shadowRoot，不递归到 slot 投影后的内容；
   - 请求头预设不包含 Cookie / 签名，反爬更强的站点仍需登录态或人工复现请求。
+
+### 2026-11-19 · 站点模板市场（1.36.0）
+
+- **目标**：负责人说「站点模板市场」，把常用站点配置沉淀成可浏览、可复用、
+  可导入导出的模板。
+- **做了什么**：
+  - `crawler/templates.py`：模板 YAML 格式（id / 名称 / 分类 / 说明 / 标签 /
+    requires / site）；加载内置目录（exe 旁 assets → onefile 临时目录 → 源码目录）
+    与 `data/templates`，用户模板同名覆盖内置；坏模板只跳过并报错。
+  - 内置 8 个模板（`assets/templates/`）：quotes / books / github_search /
+    stackoverflow_search / hn_algolia / bilibili_search / bilibili_popular /
+    quotes_xpath（演示 XPath）。
+  - CLI `templates list/show/add/import/export`；添加走 `config_io.import_config`
+    校验，输出前缀自动改成 `data/<key>`；导入支持本地文件与 URL（≤512KB）。
+  - 界面 `crawler/ui/template_market.py`：搜索 + 分类过滤、YAML 预览、
+    一键添加、导入文件、打开模板目录；站点库头部加入口，添加后主界面
+    自动重载并选中新站点。
+  - 打包：模板随 `assets/` 一起复制到成品目录，打包版实测能列出 8 个模板。
+- **关键决定**：
+  - 模板只搬 `site` 配置，不含账号 / 登录态 / 抓取结果，也不执行脚本；
+  - 用户模板覆盖内置而不是合并，避免两个版本混在一起难以排查；
+  - 添加时改 `output` 为 `data/<key>`，防止不同 key 写同一个输出文件；
+  - 导入先落 `data/templates` 再重载，导入失败不影响现有模板。
+- **验证**：
+  - 632 个离线测试通过（新增 18 个）；GUI 探针验证窗口、过滤、添加回调、
+    站点库入口都正常。
+  - 体检新增「内置模板可加载」「模板添加到站点」，本次 40/40 通过、
+    2 个外网预设 DNS 跳过（共 42 项）。
+  - ruff 全绿，源码与打包版 `--smoke` 退出码 0，打包版 `templates list` 正常。
+- **未决 / 下次入口**：
+  - 没有在线模板仓库 / 版本号与更新检查，分享靠文件或 URL；
+  - 模板不能参数化默认关键词（`requires` 只是提示，运行时仍要填）；
+  - 界面只能一个个添加，没有批量选择多个模板。
 
 ### 条目模板
 

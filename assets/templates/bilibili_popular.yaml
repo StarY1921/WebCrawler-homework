@@ -1,0 +1,33 @@
+id: bilibili_popular
+name: B 站综合热门
+category: 视频
+description: B 站热门列表接口，按页翻；演示嵌套字段与 template 派生网址。
+tags:
+- JSON
+- 视频
+- B站
+requires: []
+site:
+  name: B站综合热门（按页翻）
+  source: json
+  start_urls:
+  - https://api.bilibili.com/x/web-interface/popular?pn={page}&ps=20
+  headers:
+    Referer: https://www.bilibili.com/
+  respect_robots: false
+  list:
+    container: data.list
+    fields:
+      bvid: bvid
+      title: title
+      author: owner.name
+      play: stat.view
+      like: stat.like
+      duration: duration
+      pubdate: pubdate
+      url:
+        template: https://www.bilibili.com/video/{bvid}
+  unique_by:
+  - bvid
+  output: data/bilibili_popular
+  max_pages: 2

@@ -774,6 +774,71 @@ def check_crawl_enhancements() -> list[Result]:
     return results
 
 
+def check_templates() -> list[Result]:
+    """模板市场：内置模板都能解析、能一键加到站点配置。"""
+    folder = OUT / "templates"
+    if folder.exists():
+        shutil.rmtree(folder)
+    config_dir = folder / "config"
+    config_dir.mkdir(parents=True)
+    config = config_dir / "sites.yaml"
+    config.write_text(
+        """sites:
+  keep:
+    name: 占位
+    start_urls: ["https://example.com/"]
+    list:
+      container: "div.item"
+      fields:
+        t: "span"
+""",
+        encoding="utf-8",
+    )
+    results: list[Result] = []
+    proc = run(
+        [str(EXE), "--cli", "-c", str(config), "templates", "list", "--json"],
+        cwd=folder,
+    )
+    try:
+        templates = json.loads(proc.stdout or "{}").get("templates") or []
+    except ValueError:
+        templates = []
+    ids = {item.get("id") for item in templates}
+    skipped = "跳过模板" in ((proc.stdout or "") + (proc.stderr or ""))
+    results.append(
+        Result(
+            "内置模板可加载",
+            proc.returncode == 0
+            and len(templates) >= 8
+            and not skipped
+            and "quotes" in ids,
+            f"exit={proc.returncode} templates={len(templates)}",
+        )
+    )
+
+    add = run(
+        [
+            str(EXE), "--cli", "-c", str(config), "templates", "add", "quotes",
+            "--key", "tpl_quotes",
+        ],
+        cwd=folder,
+    )
+    ok = False
+    try:
+        loaded = load_config(config)
+        ok = add.returncode == 0 and "tpl_quotes" in loaded.sites
+    except Exception:  # noqa: BLE001 - 配置坏了就是失败
+        ok = False
+    results.append(
+        Result(
+            "模板添加到站点",
+            ok,
+            f"exit={add.returncode}",
+        )
+    )
+    return results
+
+
 def check_admin_cli() -> list[Result]:
     """运行历史 / 任务健康 / 配置导出 / API 令牌：几秒能跑完的管理类命令。"""
     folder = OUT / "admin"
@@ -1268,6 +1333,7 @@ def main() -> int:
     results.append(check_page_actions())
     results.extend(check_api_capture())
     results.extend(check_crawl_enhancements())
+    results.extend(check_templates())
     results.extend(check_admin_cli())
     results.append(check_quality_report())
     results.append(check_config_static())

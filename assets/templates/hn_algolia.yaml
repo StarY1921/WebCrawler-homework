@@ -1,0 +1,30 @@
+id: hn_algolia
+name: Hacker News 搜索
+category: 新闻
+description: 公开 JSON 搜索接口（Algolia）：关键词进，标题 / 链接 / 分数 / 作者出，page 翻页。
+tags:
+- JSON
+- 关键词
+- 翻页
+- 英文
+requires:
+- keyword
+site:
+  name: Hacker News 搜索
+  source: json
+  start_urls:
+  - https://hn.algolia.com/api/v1/search?query={keyword}&page={page}
+  list:
+    container: hits
+    fields:
+      id: objectID
+      title: title
+      url: url
+      author: author
+      points: points
+      comments: num_comments
+      created: created_at
+  unique_by:
+  - id
+  max_pages: 2
+  output: data/hn_algolia

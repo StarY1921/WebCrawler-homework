@@ -1,0 +1,30 @@
+id: stackoverflow_search
+name: Stack Overflow 搜索
+category: 搜索
+description: JSON 接口按关键词搜问答；演示嵌套字段 owner.display_name。
+tags:
+- JSON
+- 关键词
+- 翻页
+requires:
+- keyword
+site:
+  name: Stack Overflow 搜索
+  source: json
+  start_urls:
+  - https://api.stackexchange.com/2.3/search/advanced?order=desc&sort=relevance&q={keyword}&site=stackoverflow&pagesize=20&page={page}
+  list:
+    container: items
+    fields:
+      question_id: question_id
+      title: title
+      score: score
+      answers: answer_count
+      answered: is_answered
+      author: owner.display_name
+      created: creation_date
+      url: link
+  unique_by:
+  - question_id
+  output: data/stackoverflow_search
+  max_pages: 2

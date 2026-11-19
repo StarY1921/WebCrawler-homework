@@ -51,6 +51,7 @@ class SiteLibraryDialog(tk.Toplevel):
         current: Optional[str],
         history: Sequence[dict],
         on_pick: Callable[[str], None],
+        on_open_templates: Optional[Callable[[], None]] = None,
     ) -> None:
         super().__init__(master)
         self.title("站点库")
@@ -61,6 +62,7 @@ class SiteLibraryDialog(tk.Toplevel):
         self.minsize(680, 430)
         self.transient(master.winfo_toplevel())
         self._on_pick = on_pick
+        self._on_open_templates = on_open_templates
         self._current = current
         self._latest = {
             entry.get("site"): entry
@@ -86,6 +88,10 @@ class SiteLibraryDialog(tk.Toplevel):
             bg=CARD,
         ).pack(side="left", padx=(10, 0))
         link_button(head, "关闭", self._close).pack(side="right")
+        if self._on_open_templates is not None:
+            link_button(head, "模板市场", self._open_templates).pack(
+                side="right", padx=(0, 14)
+            )
         hairline(inner).pack(fill="x", pady=(10, 10))
 
         body = tk.Frame(inner, bg=CARD)
@@ -297,6 +303,10 @@ class SiteLibraryDialog(tk.Toplevel):
     def _pick(self, key: str) -> None:
         self._close()
         self._on_pick(key)
+
+    def _open_templates(self) -> None:
+        if self._on_open_templates is not None:
+            self._on_open_templates()
 
     def _bind_wheel(self, _event=None) -> None:
         self._canvas.bind_all("<MouseWheel>", self._on_wheel)

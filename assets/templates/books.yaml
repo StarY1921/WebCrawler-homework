@@ -1,0 +1,35 @@
+id: books
+name: 书店练习站
+category: 练习
+description: 属性取值 + 正则清洗 + 翻页：演示价格、评分、库存这些常见字段怎么配。
+tags:
+- 静态页
+- 正则
+- 翻页
+requires: []
+site:
+  name: 书店（练习站，属性 + 正则）
+  start_urls:
+  - https://books.toscrape.com/
+  list:
+    container: article.product_pod
+    fields:
+      title:
+        selector: h3 a
+        attr: title
+      price: p.price_color
+      rating:
+        selector: p.star-rating
+        attr: class
+        regex: (Zero|One|Two|Three|Four|Five)
+      availability: p.instock.availability
+      link:
+        selector: h3 a
+        attr: href
+  next:
+    selector: li.next a
+    attr: href
+  max_pages: 2
+  unique_by:
+  - title
+  output: data/books

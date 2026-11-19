@@ -1,8 +1,8 @@
 # 配置化网页爬虫
 
-[![Version](https://img.shields.io/badge/version-1.35.0-D9F24B)](https://github.com/StarY1921/WebCrawler-homework)
+[![Version](https://img.shields.io/badge/version-1.36.0-D9F24B)](https://github.com/StarY1921/WebCrawler-homework)
 [![Python](https://img.shields.io/badge/python-3.9%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![Tests](https://img.shields.io/badge/tests-614%20passed-brightgreen)](tests)
+[![Tests](https://img.shields.io/badge/tests-632%20passed-brightgreen)](tests)
 [![Platform](https://img.shields.io/badge/platform-Windows-0078D4?logo=windows)](https://www.microsoft.com/windows)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -30,6 +30,7 @@
 - XPath 选择器：字段与容器都支持 `xpath:` 前缀（如 `xpath://div[@class='item']`），CSS 选不到的结构可以换 XPath；渲染时还能可选合并同源 iframe 与 Shadow DOM 内容
 - 附件下载：站点配置 `download` 后，条目里的 PDF / 图片 / 附件按命名模板存到本地目录，支持大小上下限、同名去重与覆盖开关
 - 抗封禁加固：`header_preset`（chrome / api / mobile 请求头）、`strict_delay`（同域名全局排队，并发不叠加速率）、`max_consecutive_errors`（连续失败熔断，避免空转）
+- 站点模板市场：内置 8 个可直接运行的模板（练习站 / 搜索 / 视频 / 新闻），界面「站点库 → 模板市场」一键添加，也能把现有站点导出成模板或从文件 / URL 导入
 - 登录接管：自动登录遇到验证码 / 短信 / 扫码时，账号窗口点「人工接管」（或 `accounts login <站点> <账号> --takeover`）打开可见浏览器，由本人完成后把这份账号的 Cookie 加密存下来；不识别、不绕过验证码
 - 运行历史与任务健康：每轮写一条 `data/run-history.jsonl`；`tasks` 命令或界面「定时任务 → 任务健康」看上次运行、条数、失败与超期，可核对 Windows 计划任务是否还在；`tasks --webhook` 可在有异常时发告警，适合每日巡检
 - 运行历史窗口：「最近运行 → 全部」看命令行 / 界面 / 计划任务 / API 的每一轮，卡片上另有一行近 7 天轮数、条数与失败汇总
@@ -57,7 +58,7 @@
 - 账号密码自动登录：配置 `login` 选择器后，无验证码的普通表单会自动填表并保存登录态；验证码 / 2FA 一律停下交给人，不破解；需要时可用「人工接管」在可见浏览器里完成后保存
 - 账号文件与登录态都用 Windows DPAPI 加密，密码不回显、不进日志；支持 Cookie 头、storage_state、CSV / JSON 批量导入
 - 界面：保留石墨酸柠 / 冷钢灰配色，卡片改为圆角面板、按钮改为胶囊形，中文用微软雅黑、数字用 Segoe UI，整体更接近网页仪表盘
-- 附带 614 个离线测试，不联网也能验证整条链路
+- 附带 632 个离线测试，不联网也能验证整条链路
 
 ## 目录结构
 
@@ -298,6 +299,7 @@ python -m crawler --version
 | `config` | 站点配置迁移：`config export <文件>` / `config import <文件> [--keep-existing\|--replace]` |
 | `har` | 从浏览器 HAR 导入：分析 JSON 接口并生成站点配置（`--filter` / `--write` / `--out` / `--pages`） |
 | `probe` | 用系统浏览器打开页面，捕获 XHR JSON 接口并生成站点配置（`--wait` / `--write` / `--filter`） |
+| `templates` | 站点模板市场：`list` / `show <id>` / `add <id> [--key]` / `import <文件\|URL>` / `export <站点> <文件>` |
 | `--account NAME` | 指定账号，可重复；第一个是主账号，其余按顺序保底 |
 | `--no-auto-login` | 登录态失效时不使用保存的账号密码自动登录 |
 | `--no-accounts` | 忽略账号库，只用 `--storage-state` / 默认登录态 |
@@ -1149,6 +1151,64 @@ my_api:
 `base64` 压缩响应、非 JSON 响应都会跳过。需要点击才发请求的页面，先用 HAR
 方式（在浏览器里点一遍再导出）最稳。
 
+## 站点模板市场
+
+内置 8 个可直接跑的模板：名言 / 书店练习站（静态页）、GitHub / Stack Overflow /
+Hacker News 搜索（JSON 关键词）、B 站搜索 / 热门、XPath 版名言（演示 `xpath:`）。
+每个模板都带分类、说明、标签和「需要哪些变量」，添加前会完整校验。
+
+```powershell
+# 看全部模板（--json 给程序读）
+WebCrawler.exe --cli templates list
+WebCrawler.exe --cli templates list --category 视频
+
+# 看某个模板的完整 YAML
+WebCrawler.exe --cli templates show quotes
+
+# 添加到站点配置：默认 key 用模板 id，输出前缀自动改成 data/<key>
+WebCrawler.exe --cli templates add quotes
+WebCrawler.exe --cli templates add bilibili_search --key bili_cat
+WebCrawler.exe --cli templates add quotes --keep-existing   # 同名不覆盖
+```
+
+界面入口：站点库 → 右上角「模板市场」。左侧搜索 / 分类过滤，右侧看说明和
+完整 YAML，点「添加到站点」填个 key 即可；添加完主界面会自动刷新并选中新站点。
+
+### 模板文件格式
+
+```yaml
+id: my_blog                    # 字母/数字/下划线，不能和已有模板重名
+name: 我的博客
+category: 静态站
+description: 列表 + 翻页
+tags: [静态页, 翻页]
+requires: [keyword]            # 可选：需要运行时填的变量
+site:                          # 下面是原样的站点配置
+  start_urls: ["https://example.com/?q={keyword}&page={page}"]
+  list:
+    container: "div.post"
+    fields:
+      title: "h2"
+      url: {selector: "a", attr: href}
+  next: {selector: "a.next", attr: href}
+  max_pages: 3
+  output: data/my_blog
+```
+
+### 导入 / 导出
+
+```powershell
+# 把现有站点导出成模板（带当前所有选择器 / 请求头 / 最新高级项）
+WebCrawler.exe --cli templates export quotes my_quotes.yaml
+
+# 从本地文件或 URL 导入模板，存到 data/templates/<id>.yaml
+WebCrawler.exe --cli templates import my_quotes.yaml
+WebCrawler.exe --cli templates import https://example.com/templates/my_quotes.yaml
+```
+
+用户模板放在 `data/templates/`，同名 id 会覆盖内置模板；界面里「打开模板目录」
+可以管理这些文件。模板只搬站点配置，不含账号 / 登录态 / 抓取结果，也不执行任何脚本。
+
 ## B 站公开接口怎么用
 
 B 站的数据大多在公开 JSON 接口里，不需要浏览器渲染。项目内置 8 个预设，其中 7 个匿名可用，第 8 个是游标翻页示例：
@@ -1346,12 +1406,13 @@ python -m unittest discover -s tests -t . -v
 - `test_cli_admin.py`：`tasks` / `config` / `api` 命令与运行历史写入
 - `test_har.py`：JSON 结构推断、HAR 解析、请求头过滤、页码模板、站点生成与 CLI 写回
 - `test_advanced.py`：XPath 取值 / 容器 / 翻页、iframe / Shadow JS、附件下载与命名、熔断、请求头预设、编辑器往返
+- `test_templates.py`：模板加载 / 覆盖 / 过滤、添加与导出、导入文件、CLI 与 GUI 流程
 - `test_mysql.py`：MySQL upsert（`ON DUPLICATE KEY UPDATE`）与无唯一键回退
 
 ### 系统体检
 
 ```powershell
-python tools\health_check.py            # 打包版、干净目录、12 个预设、登录、账号、动作、接口捕获、HAR 导入、XPath、附件下载、熔断、任务健康、配置导出、API 令牌、质量与变更历史、Excel
+python tools\health_check.py            # 打包版、干净目录、12 个预设、登录、账号、动作、接口捕获、HAR 导入、XPath、附件下载、熔断、模板市场、任务健康、配置导出、API 令牌、质量与变更历史、Excel
 python tools\health_check.py --scheduler # 额外创建/执行/删除一个真实 Windows 计划任务
 ```
 

@@ -1,0 +1,40 @@
+id: bilibili_search
+name: B 站搜索（关键词 → BV 号）
+category: 视频
+description: B 站公开搜索接口：关键词进，BV 号 / 标题 / UP 主 / 播放量出；标题带高亮标签会被清洗。
+tags:
+- JSON
+- 关键词
+- 视频
+- B站
+requires:
+- keyword
+site:
+  name: B站搜索（关键词 → BV号）
+  source: json
+  start_urls:
+  - https://api.bilibili.com/x/web-interface/search/type?search_type=video&keyword={keyword}&page={page}
+  headers:
+    Referer: https://www.bilibili.com/
+  respect_robots: false
+  list:
+    container: data.result
+    fields:
+      bvid: bvid
+      title:
+        path: title
+        replace:
+        - - <em class="keyword">
+          - ''
+        - - </em>
+          - ''
+      author: author
+      play: play
+      danmaku: danmaku
+      pubdate: pubdate
+      url:
+        template: https://www.bilibili.com/video/{bvid}
+  unique_by:
+  - bvid
+  output: data/bilibili_search
+  max_pages: 1

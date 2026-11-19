@@ -467,6 +467,30 @@ def build_parser() -> argparse.ArgumentParser:
     probe.add_argument("-c", "--config", **_COMMON_AFTER)
     probe.add_argument("-v", "--verbose", action="store_true", default=argparse.SUPPRESS)
 
+    templates = sub.add_parser(
+        "templates", help="站点模板市场：列出 / 预览 / 添加 / 导入 / 导出模板"
+    )
+    templates.add_argument(
+        "action", choices=("list", "show", "add", "import", "export"),
+        help="list=列模板，show=看 YAML，add=添加到站点，"
+        "import=导入模板文件/URL，export=把现有站点导出成模板",
+    )
+    templates.add_argument(
+        "id", nargs="?",
+        help="list=搜索词（可空），show/add=模板 id，import=文件路径或 URL，"
+        "export=站点 key",
+    )
+    templates.add_argument("path", nargs="?", help="export 时的输出文件")
+    templates.add_argument("--category", default="", help="按分类过滤（list）")
+    templates.add_argument("--json", action="store_true", help="以 JSON 输出（list）")
+    templates.add_argument("--key", help="add 时的站点 key，默认用模板 id")
+    templates.add_argument(
+        "--keep-existing", action="store_true", help="add 时同名站点不覆盖"
+    )
+    templates.add_argument("--name", help="export 时的模板显示名称")
+    templates.add_argument("-c", "--config", **_COMMON_AFTER)
+    templates.add_argument("-v", "--verbose", action="store_true", default=argparse.SUPPRESS)
+
     return parser
 
 
@@ -518,6 +542,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         return _cmd_har(args)
     if args.command == "probe":
         return _cmd_probe(args)
+    if args.command == "templates":
+        return _cmd_templates(config, args)
 
     try:
         site = config.get(args.site)
@@ -858,6 +884,131 @@ def _cmd_probe(args: argparse.Namespace) -> int:
         )
         return 1
     return _emit_candidates(unique, args)
+
+
+def _cmd_templates(config: AppConfig, args: argparse.Namespace) -> int:
+    """站点模板市场：list / show / add / import / export。"""
+    import yaml
+
+    from .templates import (
+        TemplateError,
+        describe_templates_json,
+        export_template_file,
+        filter_templates,
+        format_template_table,
+        import_template_source,
+        install_template,
+        load_templates,
+        site_to_template,
+        template_to_yaml,
+    )
+
+    base_dir = state_base_dir(Path(str(args.config)))
+    action = str(args.action)
+
+    if action == "import":
+        source = str(args.id or "").strip()
+        if not source:
+            print(
+                "用法：crawler templates import <模板文件|URL>", file=sys.stderr
+            )
+            return 2
+        try:
+            path = import_template_source(base_dir, source)
+        except TemplateError as exc:
+            print(f"导入失败：{exc}", file=sys.stderr)
+            return 1
+        print(f"模板已导入：{path}")
+        print("查看：crawler templates show <id>；添加：crawler templates add <id>")
+        return 0
+
+    if action == "export":
+        site_key = str(args.id or "").strip()
+        if not site_key:
+            print(
+                "用法：crawler templates export <站点key> <输出文件>", file=sys.stderr
+            )
+            return 2
+        try:
+            config.get(site_key)
+        except ConfigError as exc:
+            print(f"配置错误：{exc}", file=sys.stderr)
+            return 2
+        try:
+            raw_doc = yaml.safe_load(
+                Path(str(args.config)).read_text(encoding="utf-8")
+            ) or {}
+            raw_site = (raw_doc.get("sites") or {}).get(site_key) or {}
+        except (OSError, yaml.YAMLError) as exc:
+            print(f"读取配置失败：{exc}", file=sys.stderr)
+            return 1
+        doc = site_to_template(site_key, raw_site, name=str(args.name or ""))
+        target = Path(str(args.path or f"{site_key}.template.yaml"))
+        try:
+            path = export_template_file(target, doc)
+        except (TemplateError, OSError) as exc:
+            print(f"导出失败：{exc}", file=sys.stderr)
+            return 1
+        print(f"模板已导出：{path}")
+        return 0
+
+    templates, errors = load_templates(base_dir)
+    for message in errors:
+        print(f"跳过模板：{message}", file=sys.stderr)
+
+    if action == "list":
+        rows = filter_templates(
+            templates, query=str(args.id or ""), category=str(args.category or "")
+        )
+        if args.json:
+            print(describe_templates_json(rows))
+        else:
+            print(format_template_table(rows))
+            print()
+            print(f"共 {len(rows)} 个模板；添加：crawler templates add <id>")
+        return 0
+
+    template_id = str(args.id or "").strip()
+    template = next((item for item in templates if item.id == template_id), None)
+    if template is None:
+        print(
+            f"未找到模板 {template_id!r}；运行 crawler templates list 查看可用模板",
+            file=sys.stderr,
+        )
+        return 1
+
+    if action == "show":
+        print(f"{template.name}（{template.id}）")
+        if template.description:
+            print(template.description)
+        print(
+            f"分类：{template.category} · 需要："
+            f"{'、'.join(template.requires) or '无'} · 来源：{template.source}"
+        )
+        print()
+        print(template_to_yaml(template))
+        return 0
+
+    # add
+    try:
+        summary = install_template(
+            Path(str(args.config)),
+            template,
+            key=str(args.key or ""),
+            keep_existing=bool(args.keep_existing),
+        )
+    except (TemplateError, ConfigError, OSError) as exc:
+        print(f"添加失败：{exc}", file=sys.stderr)
+        return 1
+    if summary["skipped"]:
+        print(
+            f"站点 {summary['key']} 已存在，未覆盖（去掉 --keep-existing 可覆盖）"
+        )
+        return 0
+    print(f"已添加模板 {template.id} → 站点 {summary['key']}")
+    hint = " --keyword ..." if template.requires else ""
+    print(f"运行：WebCrawler.exe --cli run {summary['key']}{hint}")
+    return 0
 
 
 def _cmd_list(config: AppConfig) -> int:

@@ -2581,7 +2581,30 @@ class CrawlerApp(
             self._selected_key(),
             self._history,
             self._use_site_from_library,
+            on_open_templates=self._open_template_market,
         )
+
+    def _open_template_market(self) -> None:
+        """站点模板市场：浏览内置 / 用户模板并一键添加。"""
+        from .template_market import TemplateMarketDialog
+
+        TemplateMarketDialog(
+            self.root,
+            self.base_dir,
+            self.config_path,
+            on_added=self._on_template_added,
+        )
+
+    def _on_template_added(self, key: str) -> None:
+        try:
+            self.config = load_config(self.config_path)
+        except ConfigError as exc:
+            self._append(f"模板已写入但配置加载失败：{exc}")
+            self._toast("模板已写入 · 配置加载失败，请检查 sites.yaml", ERROR)
+            return
+        self._reload_sites(select=key)
+        self._append(f"已从模板市场添加站点：{key}")
+        self._toast(f"已添加站点 {key} · 可以开始抓取了", OK)
 
     def _use_site_from_library(self, key: str) -> None:
         if self.worker is not None and self.worker.is_alive():

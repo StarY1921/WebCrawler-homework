@@ -1,0 +1,41 @@
+id: quotes
+name: 名言练习站
+category: 练习
+description: 静态 HTML：列表 + 翻页 + 详情页 + 多值字段 + 去重。最适合第一次跑通全流程。
+tags:
+- 静态页
+- 翻页
+- 详情页
+- 入门
+requires: []
+site:
+  name: 名言（练习站，含详情页）
+  start_urls:
+  - https://quotes.toscrape.com/
+  list:
+    container: div.quote
+    fields:
+      text:
+        selector: span.text
+      author: small.author
+      tags:
+        selector: div.tags a.tag
+        multiple: true
+      link:
+        selector: a
+        attr: href
+  next:
+    selector: li.next a
+    attr: href
+  max_pages: 3
+  detail:
+    url_from: link
+    fields:
+      born:
+        selector: span.author-born-date
+      born_location:
+        selector: span.author-born-location
+  unique_by:
+  - text
+  - author
+  output: data/quotes
