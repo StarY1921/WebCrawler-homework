@@ -31,7 +31,7 @@
 - 附件下载：站点配置 `download` 后，条目里的 PDF / 图片 / 附件按命名模板存到本地目录，支持大小上下限、同名去重、覆盖开关、并发下载与断点续传
 - 抗封禁加固：`header_preset`（chrome / api / mobile 请求头）、`strict_delay`（同域名全局排队，并发不叠加速率）、`max_consecutive_errors`（连续失败熔断，避免空转）
 - 任务巡检：定时任务类型新增「任务巡检」，每天检查运行历史与系统计划任务，异常时发 Webhook；`tasks --create-task --webhook ...` 一条命令注册
-- CI：GitHub Actions 在 Windows 上跑 ruff + 644 个测试 + 模板校验；打 `v*` tag 自动打包 exe 并发 Release
+- CI：GitHub Actions 在 Windows 上跑 ruff + 644 个测试 + 模板校验；打 `v*` tag 自动打包 exe 并发 Release；Actions 页可手动「Run workflow」，同一分支的新推送会自动取消上一轮
 - 站点模板市场：内置 8 个可直接运行的模板（练习站 / 搜索 / 视频 / 新闻），界面「站点库 → 模板市场」一键添加，也能把现有站点导出成模板或从文件 / URL 导入
 - 登录接管：自动登录遇到验证码 / 短信 / 扫码时，账号窗口点「人工接管」（或 `accounts login <站点> <账号> --takeover`）打开可见浏览器，由本人完成后把这份账号的 Cookie 加密存下来；不识别、不绕过验证码
 - 运行历史与任务健康：每轮写一条 `data/run-history.jsonl`；`tasks` 命令或界面「定时任务 → 任务健康」看上次运行、条数、失败与超期，可核对 Windows 计划任务是否还在；`tasks --webhook` 可在有异常时发告警，适合每日巡检

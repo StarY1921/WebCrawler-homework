@@ -1577,6 +1577,36 @@
   只会随提交对象增长；`testzip` 无损坏；解压后 exe `--cli --version` 为 `1.37.0`、
   `--smoke` 退出码 0、`templates list` 正常、`git status` 干净。
 
+### 2026-11-19 · GitHub 连通性排查与 CI 加固
+
+- **目标**：负责人问「看看 github 能不能用」，然后说「你看着搞」——先确认网络，再决定
+  CI 这条线怎么收。
+- **排查结果**：
+  - 直连 `github.com:443` 仍超时（DNS 正常），但 `api.github.com:443` 直连可用；
+  - 本机 7897 代理恢复后，`github.com` 200、`git ls-remote` / `fetch` / `push` 全通；
+  - 两个待推提交（`2279fcc`、`0e61a7f`）已推送，`main...origin/main` 同步。
+- **做了什么**：
+  - 用 `git ls-remote` 核对四个 action 引用确实存在：`actions/checkout@v4`、
+    `actions/setup-python@v5`、`actions/upload-artifact@v4`、`softprops/action-gh-release@v2`；
+  - 把 CI 的每一步在本地原样跑了一遍：compileall 0、ruff 全绿、
+    `templates list --json` 写出 8 个模板；
+  - `ci.yml` 加 `workflow_dispatch`（可手动触发，不用为验证 CI 专门提交）、
+    `concurrency`（同分支新推送取消上一轮，省额度）、`timeout-minutes: 20`；
+    `release.yml` 加 `timeout-minutes: 45`；测试日志去掉 `-v`，避免几万行。
+- **关键决定**：
+  - 不去碰凭据：本机没有 `gh`，GCM 也不会把 token 交给脚本；为了看一眼 CI 状态去扒
+    Windows 凭据管理器不值得。能用命令行验证的都验证了（action 引用、每步命令、YAML 结构）。
+  - 保留两个工作流：`ci.yml` 在 push / PR / 手动触发时跑，`release.yml` 只在 `v*` tag 时跑，
+    不增加日常动作。
+  - `tools/check.ps1` 就是 CI 的本地等价物（compileall + ruff + 全量测试），断网也能复现。
+- **验证**：
+  - `tests/test_patrol_download.py` 12 个用例通过（含工作流 YAML 结构）；
+  - 本地三步与 CI 一致且全绿；`git push` 后 `git status` 无 ahead/behind。
+- **未决 / 下次入口**：
+  - **Actions 实际运行结果仍未确认**：私有仓库的 run 需要 token 才能查，本机没有；
+    要么在浏览器 Actions 页看一眼，要么给只读 token / 装 `gh` 登录，我就能直接读结论。
+  - 若 Actions 页显示未启用，需要手动点一次「Enable workflow」。
+
 ### 条目模板
 
 ```

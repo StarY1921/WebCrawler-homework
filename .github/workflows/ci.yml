@@ -4,10 +4,16 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
     runs-on: windows-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -34,7 +40,7 @@ jobs:
         run: python -m ruff check crawler tests tools launcher_gui.py
 
       - name: Unit tests
-        run: python -m unittest discover -s tests -t . -v
+        run: python -m unittest discover -s tests -t .
 
       - name: Validate bundled site templates
         run: python -m crawler templates list --json -c config/sites.yaml > templates.json
