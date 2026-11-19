@@ -17,9 +17,9 @@
 
 ## 1. 当前基线（2026-11-08）
 
-- 版本：`1.38.0`（2026-11-20）：实验功能——结构化字段源（jsonld / meta / 微数据）、
-  sitemap 页面列表模式、正文与 Markdown 两列；抓取主链路与 1.37.x 一致。
-- 下一版：`1.38.1`（修复与完善）；不兼容改动才升 `2.0.0`。
+- 版本：`1.38.1`（2026-11-20）：`tools/api_balance.py` 查 DeepSeek API 余额 +
+  体检「API 余额」一项；实验功能与抓取主链路保持 1.38.0。
+- 下一版：`1.38.2`（修复与完善）；不兼容改动才升 `2.0.0`。
 - 入口：`launcher_gui.py`（统一入口：默认图形界面，`--cli` 命令行）；成品在 `WebCrawler/`。
 - 内核：`crawler/config.py` → `fetcher.py` → `parser.py` → `spider.py` → `pipeline.py` / `storage.py` / `storage_mysql.py`；界面在 `crawler/ui/`，只调用内核 API。
 - B 站：`crawler/bilibili.py` 负责匿名 buvid 获取与风控识别，`Fetcher` 在首次请求
@@ -1698,6 +1698,28 @@
   - sitemap 模式没有 lastmod 增量（重复运行会重抓全部页面），下一步可加
     `since: 7d` 或读取 `<输出前缀>.sitemap.json` 记录上次 lastmod；
   - 界面编辑器补 `sitemap` / `extract` 表单与模板示例，是 1.38.x 的候选。
+
+### 2026-11-20 · API 余额工具（1.38.1）
+
+- **目标**：负责人问「token 还有多少」，纠正为「我说 api」——要看 API 额度，不是上下文。
+- **做了什么**：
+  - `tools/api_balance.py`：只读 `GET https://api.deepseek.com/user/balance`，
+    表格 / `--json` / `--proxy` 三种用法；Key 查找顺序 `--key` → `DEEPSEEK_API_KEY`
+    → DSH 凭据 `refs.DEEPSEEK_API_KEY` → 项目 `settings.json` 的 `llm_api_key`（DPAPI 解密）；
+    输出只露 Key 头尾；退出码 0 / 1 / 2 区分成功、请求失败、没找到 Key。
+  - 体检新增「API 余额」（共 45 项）：没 Key 或网络不通标跳过，不把外部服务抖动
+    算成产品失败——和 DNS 跳过同一套口径。
+  - README 补「查 API 余额」小节；目录树与体检说明同步。
+- **关键决定**：
+  - 只读、不碰充值 / 删 Key 等写接口；
+  - 用 `--json` 让体检与外部脚本共用同一份输出，不必在体检里再写一遍 HTTP 逻辑；
+  - Key 来源优先 DSH 凭据，因为那才是这台机器上实际在用的 Key；项目自带 Key 留作兜底。
+- **验证**：余额实测 `sk-d4e…4d56`、CNY 29.82（充值 29.82 / 赠送 0.00）、
+  `is_available: true`；671 测试、ruff、打包版 `--version` / `--smoke`、体检 45 项（43 通过 / 2 跳过）。
+- **未决 / 下次入口**：
+  - 余额接口只给「还剩多少」，没有消费明细；要按日统计得自己记余额快照做差；
+  - 智谱（GLM）那把 Key 没有公开余额接口，只能去控制台看；
+  - 可以把 `api_balance.py` 挂成定时任务，余额低于阈值时用现有 Webhook 告警（下一步）。
 
 ### 条目模板
 

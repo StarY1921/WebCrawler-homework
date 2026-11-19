@@ -874,6 +874,24 @@ def check_experimental() -> list[Result]:
         server.shutdown()
 
 
+def check_api_balance() -> Result:
+    """DeepSeek API 余额：只读查询；没配 Key 或网络不通时标记为跳过。"""
+    proc = run([sys.executable, str(BASE / "tools" / "api_balance.py"), "--json"], timeout=60)
+    output = ((proc.stdout or "") + (proc.stderr or "")).strip()
+    if proc.returncode == 2:
+        return Result("API 余额", True, "未配置 DeepSeek API Key（跳过）", skipped=True)
+    if proc.returncode != 0:
+        return Result("API 余额", True, f"查询失败（跳过）：{output[:80]}", skipped=True)
+    try:
+        info = json.loads(proc.stdout or "{}")
+    except ValueError:
+        return Result("API 余额", False, "输出不是 JSON")
+    summary = "；".join(info.get("summary") or [])
+    if not summary:
+        return Result("API 余额", False, "接口没有返回余额信息")
+    return Result("API 余额", True, f"{info.get('key_masked', '')} {summary}"[:120])
+
+
 def check_templates() -> list[Result]:
     """模板市场：内置模板都能解析、能一键加到站点配置。"""
     folder = OUT / "templates"
@@ -1440,6 +1458,7 @@ def main() -> int:
     results.append(check_config_static())
     results.append(check_cursor())
     results.append(check_xlsx())
+    results.append(check_api_balance())
     if args.scheduler:
         results.extend(check_scheduler())
 

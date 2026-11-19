@@ -218,7 +218,7 @@ python -m venv .venv
 ## 7. 校验与验证状态
 
 - 版本：@VERSION@（`crawler/__init__.py` 的 `__version__`、`version_gui.txt`、`installer.iss` 三处一致）；
-- 671 个离线测试通过，ruff 全绿，系统体检 44 项（42 项通过 + 2 个外网预设因本地 DNS 跳过）；
+- 671 个离线测试通过，ruff 全绿，系统体检 45 项（43 项通过 + 2 个外网预设因本地 DNS 跳过）；
 - 打包版 `--smoke` 退出码 0，`--cli --version` 输出 `@VERSION@`；
 - 成品 `WebCrawler\\WebCrawler.exe`：@EXE_SIZE@
   SHA256 `@EXE_HASH@`
@@ -326,7 +326,7 @@ python launcher_gui.py
 
 1. 先读 `DEVLOG.md` 的 §1 基线与最近两条会话记录，再翻需要细节版本的 `CHANGELOG.md`；
 2. `powershell -ExecutionPolicy Bypass -File tools\\check.ps1`：compileall + ruff + 全量测试一次跑完；
-3. `python tools\\health_check.py [--scheduler]`：44 项系统体检（打包版、计划任务、模板、下载、实验功能、API…）；
+3. `python tools\\health_check.py [--scheduler]`：45 项系统体检（打包版、计划任务、模板、下载、实验功能、API…）；
 4. `python tools\\make_archive.py`：随时重打这份存档（本说明就是它生成的）。
 
 ## 12. 授权

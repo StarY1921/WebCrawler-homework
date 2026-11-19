@@ -1,6 +1,6 @@
 # 配置化网页爬虫
 
-[![Version](https://img.shields.io/badge/version-1.38.0-D9F24B)](https://github.com/StarY1921/WebCrawler-homework)
+[![Version](https://img.shields.io/badge/version-1.38.1-D9F24B)](https://github.com/StarY1921/WebCrawler-homework)
 [![Python](https://img.shields.io/badge/python-3.9%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Tests](https://img.shields.io/badge/tests-671%20passed-brightgreen)](tests)
 [![Platform](https://img.shields.io/badge/platform-Windows-0078D4?logo=windows)](https://www.microsoft.com/windows)
@@ -138,7 +138,7 @@ web-crawler/
 ├── settings.json              # 界面偏好与最近参数（运行时生成，不提交）
 ├── CHANGELOG.md               # 更新日志：每次改动按 新增/变更/修复/验证 记一条
 ├── DEVLOG.md                  # 开发日志：每轮的目标、取舍、验证与下一步（接手时看）
-├── tools/                     # 素材生成 / 界面截图 / 存档打包脚本 + check.ps1 一键检查
+├── tools/                     # 素材生成 / 界面截图 / 系统体检 / 存档打包 / API 余额脚本
 ├── ruff.toml                  # 静态检查规则（只保留语法/未定义/未使用导入等高信号项）
 ├── requirements-dev.txt       # 开发检查工具（ruff）
 ├── WebCrawler/                # 可直接双击的成品目录（exe + 配置 + 素材，构建产物）
@@ -1491,13 +1491,27 @@ python -m unittest discover -s tests -t . -v
 ### 系统体检
 
 ```powershell
-python tools\health_check.py            # 打包版、干净目录、12 个预设、登录、账号、动作、接口捕获、HAR 导入、XPath、附件并发下载、熔断、实验功能、模板市场、任务健康、配置导出、API 令牌、质量与变更历史、Excel
+python tools\health_check.py            # 打包版、干净目录、12 个预设、登录、账号、动作、接口捕获、HAR 导入、XPath、附件并发下载、熔断、实验功能、模板市场、任务健康、配置导出、API 令牌、API 余额、质量与变更历史、Excel
 python tools\health_check.py --scheduler # 额外创建/执行/删除一个真实 Windows 计划任务
 ```
 
 体检报告写到 [docs/health-check.md](docs/health-check.md)；计划任务检查会在结束后自动删除，不留系统任务。
 外部站点偶发限流会隔几秒重试一次；域名无法解析（本地 DNS 或上游故障）会标记为「跳过」并写进报告，
 不会把网络问题算成产品失败。
+
+### 查 API 余额
+
+```powershell
+python tools\api_balance.py            # 表格输出
+python tools\api_balance.py --json     # 给脚本 / 定时任务
+python tools\api_balance.py --proxy http://127.0.0.1:7897
+```
+
+- 只调用官方只读接口 `GET /user/balance`，输出里 Key 只露前 6 位与后 4 位；
+- Key 查找顺序：`--key` → 环境变量 `DEEPSEEK_API_KEY` → DSH 凭据
+  `%USERPROFILE%\.dsh\.credentials.yaml` → 项目 `settings.json` 的 `llm_api_key`；
+- 退出码：0 成功、1 请求失败、2 没找到 Key；余额接口只给「还剩多少」，
+  消费明细要去 `platform.deepseek.com` 的用量页看。
 
 ## 设计说明
 
