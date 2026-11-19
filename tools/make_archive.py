@@ -17,7 +17,8 @@
     *.zip                                              上次打出来的包
 
 包内 `ARCHIVE-README.md` 说明「怎么用、有什么、换电脑要重做什么」；
-同级还会写一个 `<包名>.sha256.txt` 方便转移后校验。
+包外再写一份同样的 `<包名>-说明.md`（不用解压就能看 / 一起发出去）和
+`<包名>.sha256.txt`（转移后校验）。
 """
 
 from __future__ import annotations
@@ -316,13 +317,16 @@ def main(argv: list[str] | None = None) -> int:
     write_zip(ROOT, files, note, target)
 
     digest = _sha256(target)
-    sidecar = target.with_name(target.name + ".sha256.txt")
-    sidecar.write_text(f"{digest}  {target.name}\n", encoding="utf-8")
+    checksum = target.with_name(target.name + ".sha256.txt")
+    checksum.write_text(f"{digest}  {target.name}\n", encoding="utf-8")
+    guide = target.with_name(f"{target.stem}-说明.md")
+    # 用字节写入，保证和包内那份逐字节一致（文本模式会在 Windows 上把 \n 换成 \r\n）
+    guide.write_bytes(note.encode("utf-8"))
 
     print(f"存档已生成：{target}")
     print(f"  文件 {len(files) + 1:,} 个（含说明），解压后 {_mb(total)}，压缩包 {_mb(target.stat().st_size)}")
     print(f"  SHA256 {digest}")
-    print(f"  校验值：{sidecar.name}")
+    print(f"  包外副本：{guide.name}、{checksum.name}")
     return 0
 
 
