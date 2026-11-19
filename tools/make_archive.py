@@ -242,7 +242,90 @@ Get-FileHash .\\<包名>.zip -Algorithm SHA256
 - 重新生成本存档：`python tools\\make_archive.py`（说明与校验值会自动写进新包）；
 - 发版流程与版本号规则见 `DEVLOG.md` 的 §1 基线与 §2。
 
-## 10. 授权
+## 10. 怎么升级
+
+### 10.1 只在用成品 exe（最简单）
+
+1. **旧目录先别删**——它是回滚点；
+2. 把新存档解压到新目录，例如 `D:\\Tools\\WebCrawler-1.38.0`；
+3. 想保留设置与历史，从旧目录复制两样到新目录（同机同 Windows 用户时可直接用）：
+   - `WebCrawler\\settings.json`：联网方式、MySQL、代理池、默认 Webhook、界面偏好；
+   - `WebCrawler\\data\\`：抓取结果、运行历史、去重库、失败清单、登录态与账号库；
+4. 双击新 exe 确认能用，再删旧目录。
+
+> 不要直接在旧目录上解压覆盖：exe 正在运行时文件被占用会失败，`data\\` 也容易半新半旧。
+> 账号 / 登录态是 DPAPI 加密、绑定 Windows 用户；同一台机器同一用户复制过去还能用，
+> 换机器就得按第 6 节重新登录。
+
+### 10.2 从源码升级（git 仓库）
+
+```powershell
+git fetch origin
+git log --oneline HEAD..origin/main         # 先看要升什么
+git merge --ff-only origin/main             # 本地没改配置时是快进
+python -m pip install -r requirements.txt   # 依赖有变化时再跑
+python -m unittest discover -s tests -t .   # 可选：先确认环境没问题
+python launcher_gui.py
+```
+
+- 改过 `config/sites.yaml`：先复制一份，合并完再把自定义站点贴回去（或 `git stash` 前后对比）；
+- 升级后建议跑 `--cli check-config`（不联网查配置）和 `--cli check <站点>`（查选择器）；
+- 回滚：`git checkout <旧提交>`，或回到旧存档目录。
+
+### 10.3 版本号与兼容性
+
+- 遵循 SemVer：`1.x` 内 `sites.yaml` **只加键、不改结构**，旧配置照常用，缺的新键走默认值；
+- 只有 `2.0.0` 才会做不兼容改动，届时 `DEVLOG.md` 会写清迁移步骤；
+- 配置写错会在启动时报出来，`check-config` 也能提前发现，不用等抓取失败。
+
+### 10.4 内置「检查更新」
+
+- 设置面板填「更新清单地址」后：启动时静默比对一次，也可以手动点「检查更新」；
+- 清单是你自己托管的一段 JSON（静态文件即可）：
+
+```json
+{ "version": "1.38.0", "url": "https://example.com/WebCrawler-1.38.0.zip", "notes": "修复了……" }
+```
+
+- 不填地址就完全不联网检查；版本比较只取数字段，`v1.38.0` 与 `1.38.0` 等价。
+
+## 11. 后续计划
+
+### 11.1 待做（按优先级）
+
+| 优先级 | 事项 | 目前的状态 |
+|---|---|---|
+| 高 | 在线模板仓库：模板带版本号与更新检查 | 只能靠文件 / URL 分享，没有版本 |
+| 高 | 数据看板与质量趋势：跨轮折线 | 只有单轮 `<输出前缀>.quality.json` 与最近 100 轮变更历史 |
+| 中 | 巡检告警抑制：连续 N 天异常才升级 | 现在异常就报，偶发抖动也会响 |
+| 中 | 定时任务失败重试链 | 失败只记录 + 告警，要人手动 `--cli retry` |
+| 中 | 从浏览器直接导入 Cookie | 现在要手工粘贴，或用登录助手重登 |
+| 低 | RSS / XML 数据源 | 目前只有 HTML 与 JSON 接口 |
+| 低 | 本地 API v2：取消任务、回调、OpenAPI 描述 | 只有提交 / 查询与只读看板 |
+| 低 | 代码签名与安装包 | 未签名，SmartScreen 会提示未知发布者 |
+
+### 11.2 明确不做（产品边界）
+
+- 验证码 / 2FA 破解或绕过；
+- 接口签名逆向（WBI 等）；
+- TLS 指纹伪装、代理池用于绕过平台风控；
+- 分布式爬虫 / 云端集群——单机够用，分布式只会放大合规与运维成本。
+
+### 11.3 版本怎么走
+
+- 新能力升 MINOR，修复升 PATCH，不兼容才升 MAJOR；
+- 每版同步六处：`crawler/__init__.py` 的 `__version__`、`version_gui.txt`、`installer.iss`、
+  README 徽章与测试数、`CHANGELOG.md`、`DEVLOG.md` 的 §1 基线；
+- 打 `v*` tag 会触发 GitHub Actions 打包 exe 并发 Release；日常推送触发 CI（ruff + 644 测试 + 模板校验）。
+
+### 11.4 接手建议（谁继续做）
+
+1. 先读 `DEVLOG.md` 的 §1 基线与最近两条会话记录，再翻需要细节版本的 `CHANGELOG.md`；
+2. `powershell -ExecutionPolicy Bypass -File tools\\check.ps1`：compileall + ruff + 全量测试一次跑完；
+3. `python tools\\health_check.py [--scheduler]`：42 项系统体检（打包版、计划任务、模板、下载、API…）；
+4. `python tools\\make_archive.py`：随时重打这份存档（本说明就是它生成的）。
+
+## 12. 授权
 
 源码以 MIT 发布，见 `LICENSE`。界面参考了《明日方舟：终末地》的设计解析，只借鉴信息组织与视觉语言；
 素材来源与授权说明见 `README.md` 的「主题与素材授权」一节。
