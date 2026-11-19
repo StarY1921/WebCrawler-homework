@@ -137,7 +137,7 @@ web-crawler/
 ├── settings.json              # 界面偏好与最近参数（运行时生成，不提交）
 ├── CHANGELOG.md               # 更新日志：每次改动按 新增/变更/修复/验证 记一条
 ├── DEVLOG.md                  # 开发日志：每轮的目标、取舍、验证与下一步（接手时看）
-├── tools/                     # 素材生成 / 界面截图脚本 + check.ps1 一键检查
+├── tools/                     # 素材生成 / 界面截图 / 存档打包脚本 + check.ps1 一键检查
 ├── ruff.toml                  # 静态检查规则（只保留语法/未定义/未使用导入等高信号项）
 ├── requirements-dev.txt       # 开发检查工具（ruff）
 ├── WebCrawler/                # 可直接双击的成品目录（exe + 配置 + 素材，构建产物）
@@ -1310,6 +1310,23 @@ WebCrawler.exe --cli run bilibili_reply_main --var oid=BV1GJ411x7h7
 | `WebCrawler\installer\WebCrawler-setup-*.exe` | 安装包（仅构建机装有 Inno Setup 6 时自动生成） |
 
 成品目录合计约 **22 MB**（exe 21 MB + 配置 / 素材 / 说明约 1.2 MB），不再有 `picker_deps`。
+
+### 存档与转移
+
+想整体保存一份、或换一台电脑继续用 / 继续改，用存档脚本一次打全：
+
+```powershell
+python tools\make_archive.py                  # 输出到项目上一级目录
+python tools\make_archive.py --out D:\存档     # 指定输出目录
+python tools\make_archive.py --no-extras      # 不带 design\ 与 .screenshots\（小 13 MB）
+python tools\make_archive.py --no-git         # 不带 .git 历史（小 3.5 MB）
+```
+
+- 产物：`WebCrawler-<版本>-<提交>-<日期>.zip`，同级再写一个 `.sha256.txt` 便于转移后校验；
+- 包内自带 `ARCHIVE-README.md`（怎么用、目录说明、换电脑要重做哪三件事）和可直接双击的 `WebCrawler\`；
+- 故意不带：`.venv\`、运行数据 `data\`、`settings.json`（含 MySQL 密码 / 代理池 / Webhook / API 令牌）、
+  缓存与日志——前两项与机器绑定，后一项不该跟着包走；
+- 解压后 `git status` 是干净的（包内说明已列进 `.gitignore`），可以直接接着提交。
 
 ### 包体为什么从 128 MB 降到 22 MB
 

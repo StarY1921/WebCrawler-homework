@@ -27,3 +27,6 @@ assets/theme/*.ico
 
 # 内部文档（需求 / 技术说明），不随仓库发布
 docs/*.docx
+
+# 存档包内的说明：由 tools/make_archive.py 打包时生成，不提交
+ARCHIVE-README.md

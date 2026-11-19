@@ -1529,6 +1529,39 @@
   - 巡检只报异常，没有「连续 N 天异常才升级」的抑制；
   - Release 工作流还没配代码签名，SmartScreen 仍会提示未知发布者。
 
+### 2026-11-19 · 存档打包与转移说明
+
+- **目标**：负责人说「打个包，整个存档，加上说明，我准备保存转移」——要一份能整包
+  带走、换机器还能跑的东西，而不是只有源码的 zip。
+- **做了什么**：
+  - `tools/make_archive.py`：扫仓库 → 过滤 → 写 zip，同时生成包内
+    `ARCHIVE-README.md`（怎么用 / 目录里有什么 / 故意没带什么 / 换机要重做什么 /
+    校验与常见问题）和同级 `<包名>.sha256.txt`；包名带版本、提交短号与日期。
+  - 默认带上 `WebCrawler/`（可直接双击的成品）、`.git`（完整历史）、
+    `design/` 与 `.screenshots/`（平时不进仓库，但存档要原样保存）。
+  - 固定排除：`.venv`、`data/`（含 `WebCrawler/data/`）、`settings.json`、
+    `__pycache__`/`.ruff_cache`/`.tmp`、`*.log`、上一次打出来的 zip。
+  - README 增加「存档与转移」小节，目录树补上 tools 的说明。
+- **关键决定**：
+  - 说明写进包里、打包时生成，而不是仓库里放一份固定文档：版本 / 提交 / 文件数 /
+    exe 哈希都是当场填的，不会过期；重新打包自动更新。
+  - 排除 `settings.json` 与 `data/`：前者有 MySQL 密码、Webhook、API 令牌，后者有
+    运行历史与本机产出；跟着包走既没用（DPAPI 换机解不开）也不安全。
+  - 保留 `.git`：3.5 MB 换完整历史，解压即可 `git log` / 继续提交；不要时
+    `--no-git` 一条命令就够。
+  - 包内说明用 ASCII 文件名 `ARCHIVE-README.md`，避免个别解压工具把中文名弄乱。
+- **验证**：
+  - 673 个条目、解压后 43.3 MB、zip 41.2 MB；`zipfile.testzip()` 无损坏；必需文件
+    全部命中，敏感项（settings.json / data / pycache / venv）零命中。
+  - 解压到临时目录后用包内 exe 实跑：`--cli --version` → `1.37.0`、`--smoke` 退出码 0、
+    `--cli templates list` 列出 8 个模板、`--cli check-config` 12 个站点 0 错误 0 警告。
+  - 修正：说明初稿把冒烟写成 `--cli --smoke`，实测会报「需要 command」；正确形式是
+    `WebCrawler.exe --smoke`。
+- **未决 / 下次入口**：
+  - zip 未加密，需要保密的交付再套 `7z -p` 或放加密盘；
+  - 没有自动清理旧包，跨版本多次打包后要自己删；
+  - 只在 Windows 上验证（未处理符号链接与权限位，仓库里也没有这类文件）。
+
 ### 条目模板
 
 ```

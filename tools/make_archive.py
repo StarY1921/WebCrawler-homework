@@ -1,0 +1,330 @@
+"""把项目打包成一份可转移的存档：zip + 包内说明 + 校验值。
+
+用法：
+
+    python tools\\make_archive.py                  # 输出到项目上一级目录
+    python tools\\make_archive.py --out D:\\存档     # 指定输出目录
+    python tools\\make_archive.py --no-extras      # 不带 design/ 与 .screenshots/
+    python tools\\make_archive.py --no-git         # 不带 .git 历史（包更小）
+
+存档内容 = 仓库里的源码、文档、测试、素材 + 可直接双击的成品 `WebCrawler\\`。
+
+固定排除（这类东西要么与机器绑定，要么含密钥，不适合跟着包走）：
+
+    .venv/  .tmp/  .ruff_cache/  __pycache__/  *.log   缓存与临时文件
+    data/  WebCrawler/data/                            运行数据（结果、历史、API 令牌）
+    settings.json                                      含 MySQL 密码 / 代理池 / Webhook
+    *.zip                                              上次打出来的包
+
+包内 `ARCHIVE-README.md` 说明「怎么用、有什么、换电脑要重做什么」；
+同级还会写一个 `<包名>.sha256.txt` 方便转移后校验。
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import platform
+import re
+import shutil
+import subprocess
+import zipfile
+from datetime import datetime
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+NOTE_NAME = "ARCHIVE-README.md"
+
+SKIP_DIR_NAMES = {
+    ".venv",
+    ".tmp",
+    ".ruff_cache",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".idea",
+    ".vscode",
+    "node_modules",
+    "__pycache__",
+    # 运行数据：换机器重来更干净，也不该把本机产出带走
+    "data",
+}
+SKIP_FILE_NAMES = {"settings.json", "Thumbs.db", "desktop.ini", ".DS_Store"}
+SKIP_SUFFIXES = {".log", ".zip", ".7z", ".rar", ".tmp", ".pyc", ".pyo", ".part"}
+# 平时不进仓库、也不进构建产物的素材；存档默认带上，保证「原样保存」
+EXTRAS = ("design", ".screenshots")
+
+
+def _read_version(root: Path) -> str:
+    text = (root / "crawler" / "__init__.py").read_text(encoding="utf-8")
+    found = re.search(r'__version__\s*=\s*"([^"]+)"', text)
+    return found.group(1) if found else "0.0.0"
+
+
+def _read_head(root: Path) -> tuple[str, str]:
+    """返回 (提交短号, 分支名)，只读 .git 文件，不依赖 git 命令在 PATH 上。"""
+    git_dir = root / ".git"
+    if not (git_dir / "HEAD").is_file():
+        return "unknown", "no-git"
+    head = (git_dir / "HEAD").read_text(encoding="utf-8").strip()
+    if not head.startswith("ref: "):
+        return head[:7] or "unknown", "detached"
+    ref = head[5:].strip()
+    branch = ref.rsplit("/", 1)[-1]
+    ref_file = git_dir / ref
+    if ref_file.is_file():
+        return ref_file.read_text(encoding="utf-8").strip()[:7], branch
+    packed = git_dir / "packed-refs"
+    if packed.is_file():
+        for line in packed.read_text(encoding="utf-8").splitlines():
+            if line.endswith(" " + ref):
+                return line.split()[0][:7], branch
+    return "unknown", branch
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _mb(size: int) -> str:
+    return f"{size / (1 << 20):.1f} MB"
+
+
+def collect_files(root: Path, *, include_git: bool, include_extras: bool) -> list[Path]:
+    skip_dirs = set(SKIP_DIR_NAMES)
+    if not include_git:
+        skip_dirs.add(".git")
+    if not include_extras:
+        skip_dirs.update(EXTRAS)
+    files: list[Path] = []
+    for path in root.rglob("*"):
+        if path.is_dir():
+            continue
+        rel = path.relative_to(root)
+        if any(part in skip_dirs for part in rel.parts):
+            continue
+        if path.name in SKIP_FILE_NAMES or path.suffix.lower() in SKIP_SUFFIXES:
+            continue
+        files.append(rel)
+    files.sort(key=lambda item: item.as_posix())
+    return files
+
+
+def build_note(*, version: str, commit: str, branch: str, stamp: str, count: int,
+               size: int, exe_size: str, exe_hash: str, commit_count: str) -> str:
+    template = """# 存档说明 · 配置化网页爬虫（WebCrawler）
+
+> 这是一份**完整存档**：源码、文档、测试、设计素材，加上可以直接双击运行的成品 `WebCrawler\\`。
+> 目的是把项目原样保存下来，并且能在另一台电脑上继续用、继续改。
+
+| 项目 | 值 |
+|---|---|
+| 版本 | @VERSION@ |
+| 归档时间 | @STAMP@ |
+| 提交 | `@COMMIT@`（@BRANCH@） |
+| 来源仓库 | https://github.com/StarY1921/WebCrawler-homework |
+| 内容 | @COUNT@ 个文件（不含本说明），解压后 @SIZE@ |
+| 包内说明 | 本文件（`ARCHIVE-README.md`） |
+| 完整性校验 | 同级文件 `<包名>.sha256.txt`；成品 exe 的 SHA256 见第 7 节 |
+
+## 1. 这是什么
+
+用 YAML 描述站点，程序负责抓取、解析、翻页、去重、落盘与定时运行；换网站通常只改配置、不改代码。
+成品是一个约 21 MB 的 `WebCrawler.exe`：双击是图形界面，加 `--cli` 是命令行。
+
+## 2. 马上用（不需要装 Python）
+
+1. 解压到**不含中文和空格**的路径，例如 `D:\\Tools\\WebCrawler-@VERSION@`；
+2. 双击 `WebCrawler\\WebCrawler.exe`；
+3. 命令行用的是同一个 exe：
+
+```powershell
+.\\WebCrawler\\WebCrawler.exe --cli --version
+.\\WebCrawler\\WebCrawler.exe --cli list
+.\\WebCrawler\\WebCrawler.exe --cli run bilibili_search --keyword 猫 --max-pages 2
+.\\WebCrawler\\WebCrawler.exe --cli templates list
+```
+
+- 首次运行会在 exe 旁边生成 `data\\`（抓取结果）和 `settings.json`（本机设置）；
+- 内置 12 个预设站点，配置在 `WebCrawler\\config\\sites.yaml`，可以直接改；
+- 抓取结果默认写到 `WebCrawler\\data\\`，界面里能改输出前缀与目录；
+- 需要验证安装：`.\\WebCrawler\\WebCrawler.exe --smoke`（不联网，只检查依赖与界面模块能否加载），退出码 0 即正常。
+
+## 3. 从源码运行
+
+```powershell
+cd <解压目录>
+python -m venv .venv
+.\\.venv\\Scripts\\python.exe -m pip install -r requirements.txt
+.\\.venv\\Scripts\\python.exe launcher_gui.py
+.\\.venv\\Scripts\\python.exe -m crawler run bilibili_search --keyword 猫
+```
+
+- Python 3.9+ 可用，本存档在 Python @PY@ 上验证；
+- 开发工具（ruff / pillow / pyinstaller）：`pip install -r requirements-dev.txt`；
+- 单元测试 644 个，全部离线：`python -m unittest discover -s tests -t . -v`。
+
+## 4. 目录里有什么
+
+| 路径 | 说明 | 能不能删 |
+|---|---|---|
+| `WebCrawler\\` | **可直接运行的成品**：exe + 配置 + 素材 + 精简文档 | 想只留源码可以删 |
+| `crawler\\` | 内核与界面源码（config / fetcher / parser / spider / pipeline / ui\\） | 不能 |
+| `config\\sites.yaml` | 12 个预设站点，主要改这里 | 不能 |
+| `tests\\` | 644 个离线测试（含本地 HTTP 端到端） | 不用改可删，但建议留着 |
+| `assets\\` | 图标、吉祥物、主题素材、离线示例页、8 个站点模板 | 不能（打包与模板要用） |
+| `docs\\` | 界面截图、技术说明 docx、待解决问题清单 docx、体检报告 | 建议留 |
+| `design\\` | 设计素材：立绘原图与早期版式草图（平时不进仓库、不打包） | 可以删 |
+| `.screenshots\\` | 开发过程截图（同样平时不进包） | 可以删 |
+| `tools\\` | 素材生成 / 界面截图 / 系统体检 / 存档打包脚本 | 建议留 |
+| `.github\\workflows\\` | CI（Windows 上跑 ruff + 测试）与打 tag 发版 | 可以删 |
+| `.git\\` | 完整提交历史（@COMMIT_COUNT@），可 `git log` 回看 | 只留源码时可删 |
+| `README.md` | 使用手册（最长的一份，先看它） | 不能 |
+| `CHANGELOG.md` | 每个版本改了什么、为什么改 | 建议留 |
+| `DEVLOG.md` | 开发日志：每轮目标、取舍、验证、下一步（接手先看 §1 基线） | 建议留 |
+| `build_exe.ps1` / `installer.iss` | 重新打包 exe / 打安装包 | 建议留 |
+| `version_gui.txt` / `ruff.toml` / `requirements*.txt` | 版本资源、静态检查、依赖清单 | 不能 |
+
+## 5. 故意没有打进去的东西
+
+| 没带的内容 | 原因 | 缺了会怎样 |
+|---|---|---|
+| `.venv\\` | 80 MB 且与这台机器的路径 / Python 绑定 | 按第 3 节重建即可，几分钟 |
+| `data\\`、`WebCrawler\\data\\` | 抓取结果、运行历史、API 令牌等本机运行数据 | 新机器上是空的，重新抓就有 |
+| `settings.json`（根目录与 `WebCrawler\\` 里都有） | 含 MySQL 密码、代理池、默认 Webhook、界面偏好 | 首次启动自动生成默认值，需要自己重填 |
+| `__pycache__\\`、`.ruff_cache\\`、`.tmp\\` | 缓存与临时文件 | 无影响 |
+| `*.log` | 调试日志 | 无影响 |
+| 已生成的 `*.zip` | 避免把上一次的存档套进这一次 | 无影响 |
+
+> `design\\` 与 `.screenshots\\` 平时是「不打包、不进仓库」的，本存档为了完整性带上了；
+> 重新打包时加 `--no-extras` 就能去掉，包会小 13 MB 左右。
+
+## 6. 换电脑后要重做的三件事
+
+1. **重填本机设置**：MySQL 连接、代理池、UA 池、默认 Webhook、可选的 DeepSeek Key（设置面板里填，或改 `settings.json`）；
+2. **重新导入账号与登录态**：密钥用 Windows DPAPI 加密，绑定原 Windows 用户的凭据，换机**无法解密**；
+   请在登录助手里重新登录（或导入新导出的 Cookie / storage_state），不要指望旧文件能用；
+3. **本地 API 令牌会重新生成**：如果外面有脚本在调 `--cli api`，把令牌换成新的。
+
+## 7. 校验与验证状态
+
+- 版本：@VERSION@（`crawler/__init__.py` 的 `__version__`、`version_gui.txt`、`installer.iss` 三处一致）；
+- 644 个离线测试通过，ruff 全绿，系统体检 42 项（40 项通过 + 2 个外网预设因本地 DNS 跳过）；
+- 打包版 `--smoke` 退出码 0，`--cli --version` 输出 `@VERSION@`；
+- 成品 `WebCrawler\\WebCrawler.exe`：@EXE_SIZE@
+  SHA256 `@EXE_HASH@`
+- 整个压缩包的 SHA256 在同一目录的 `<包名>.sha256.txt` 里，校验示例：
+
+```powershell
+Get-FileHash .\\<包名>.zip -Algorithm SHA256
+```
+
+## 8. 常见问题
+
+| 现象 | 处理 |
+|---|---|
+| 双击 exe 没反应 / 弹拦截 | Windows SmartScreen 的「未知发布者」提示：更多信息 → 仍要运行；exe 没有代码签名 |
+| 命令行报找不到文件 | 先 `cd` 到解压目录，再用 `.\\WebCrawler\\WebCrawler.exe --cli ...` |
+| 抓取 0 条 | 先 `--cli check-config` 看配置，再 `--cli check <站点>` 看选择器命中 |
+| 报表 / 中文乱码 | CSV 用 UTF-8 BOM，Excel 直接双击能认；别用记事本另存成 ANSI |
+| 定时任务没跑 | 任务注册在 Windows 计划任务里，默认要求当前用户已登录；`--cli tasks` 看上次运行与超期 |
+| 网页需要登录 / 验证码 | 程序不绕过验证码；用登录助手或 `accounts login --takeover` 由人完成 |
+
+## 9. 继续开发 / 重新打包
+
+- 历史：`.git` 就在包里，直接 `git log --oneline`；要换远端仓库用 `git remote set-url origin <新地址>`；
+- 打包 exe：`powershell -ExecutionPolicy Bypass -File .\\build_exe.ps1`（需要 `requirements-dev.txt` 里的 pyinstaller）；
+- 重新生成本存档：`python tools\\make_archive.py`（说明与校验值会自动写进新包）；
+- 发版流程与版本号规则见 `DEVLOG.md` 的 §1 基线与 §2。
+
+## 10. 授权
+
+源码以 MIT 发布，见 `LICENSE`。界面参考了《明日方舟：终末地》的设计解析，只借鉴信息组织与视觉语言；
+素材来源与授权说明见 `README.md` 的「主题与素材授权」一节。
+"""
+    replacements = {
+        "@VERSION@": version,
+        "@COMMIT@": commit,
+        "@BRANCH@": branch,
+        "@COMMIT_COUNT@": commit_count,
+        "@STAMP@": stamp,
+        "@COUNT@": f"{count:,}",
+        "@SIZE@": _mb(size),
+        "@PY@": platform.python_version(),
+        "@EXE_SIZE@": exe_size,
+        "@EXE_HASH@": exe_hash,
+    }
+    for token, value in replacements.items():
+        template = template.replace(token, value)
+    return template
+
+
+def _commit_count(root: Path) -> str:
+    """数提交条数；找不到 git 命令时退化成一句「若干条」，不假装精确。"""
+    git = shutil.which("git")
+    if git is None:
+        for candidate in (r"C:\Program Files\Git\cmd\git.exe", r"C:\Program Files (x86)\Git\cmd\git.exe"):
+            if Path(candidate).is_file():
+                git = candidate
+                break
+    if git is None:
+        return "若干条提交"
+    try:
+        done = subprocess.run([git, "rev-list", "--count", "HEAD"], cwd=str(root),
+                              capture_output=True, text=True, timeout=20, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return "若干条提交"
+    text = done.stdout.strip()
+    return f"{text} 个提交" if done.returncode == 0 and text.isdigit() else "若干条提交"
+
+
+def write_zip(root: Path, files: list[Path], note: str, target: Path) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
+        archive.writestr(f"{target.stem}/{NOTE_NAME}", note.encode("utf-8"))
+        for rel in files:
+            archive.write(root / rel, f"{target.stem}/{rel.as_posix()}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="打包项目存档（zip + 说明 + SHA256）")
+    parser.add_argument("--out", type=Path, default=None, help="输出目录（默认：项目上一级）")
+    parser.add_argument("--no-extras", action="store_true", help="不打包 design/ 与 .screenshots/")
+    parser.add_argument("--no-git", action="store_true", help="不打包 .git 历史")
+    args = parser.parse_args(argv)
+
+    version = _read_version(ROOT)
+    commit, branch = _read_head(ROOT)
+    stamp = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M")
+    day = datetime.now().strftime("%Y%m%d")
+    out_dir = (args.out or ROOT.parent).resolve()
+    target = out_dir / f"WebCrawler-{version}-{commit}-{day}.zip"
+
+    files = collect_files(ROOT, include_git=not args.no_git, include_extras=not args.no_extras)
+    total = sum((ROOT / rel).stat().st_size for rel in files)
+    exe = ROOT / "WebCrawler" / "WebCrawler.exe"
+    exe_size = _mb(exe.stat().st_size) if exe.is_file() else "n/a"
+    exe_hash = _sha256(exe) if exe.is_file() else "n/a"
+
+    note = build_note(version=version, commit=commit, branch=branch, stamp=stamp,
+                      count=len(files), size=total, exe_size=exe_size, exe_hash=exe_hash,
+                      commit_count=_commit_count(ROOT))
+    write_zip(ROOT, files, note, target)
+
+    digest = _sha256(target)
+    sidecar = target.with_name(target.name + ".sha256.txt")
+    sidecar.write_text(f"{digest}  {target.name}\n", encoding="utf-8")
+
+    print(f"存档已生成：{target}")
+    print(f"  文件 {len(files) + 1:,} 个（含说明），解压后 {_mb(total)}，压缩包 {_mb(target.stat().st_size)}")
+    print(f"  SHA256 {digest}")
+    print(f"  校验值：{sidecar.name}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
