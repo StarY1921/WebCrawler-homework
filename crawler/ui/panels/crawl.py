@@ -565,6 +565,16 @@ class CrawlFlowMixin:
                 )
 
             try:
+                downloader = None
+                if site.download is not None:
+                    from ...download import Downloader
+
+                    downloader = Downloader(
+                        site.download,
+                        fetcher,
+                        logger=logger,
+                        base_dir=self.base_dir,
+                    )
                 spider = Spider(
                     site,
                     fetcher,
@@ -579,6 +589,7 @@ class CrawlFlowMixin:
                     should_pause=self.pause_event.is_set,
                     on_page_error=on_page_error,
                     concurrency=concurrency,
+                    downloader=downloader,
                 )
                 stats = spider.run()
                 if stats.errors == 0 and spider.snapshot:

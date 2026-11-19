@@ -26,6 +26,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import soupsieve
 import yaml
+from lxml import etree
 
 from .actions import ActionError, PageAction, parse_actions
 
@@ -55,6 +56,45 @@ DEFAULT_USER_AGENTS: List[str] = [
     "(KHTML, like Gecko) Version/18.6 Safari/605.1.15",
 ]
 
+# 常见请求头预设：只覆盖固定的浏览器声明头，UA 仍走 user_agent / UA 池。
+# 只影响请求长相，不伪造 TLS 指纹，也不带任何站点凭证。
+HEADER_PRESETS: Dict[str, Dict[str, str]] = {
+    "none": {},
+    "chrome": {
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,"
+        "image/avif,image/webp,*/*;q=0.8",
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+        "Sec-Ch-Ua": '"Chromium";v="141", "Not?A_Brand";v="24"',
+        "Sec-Ch-Ua-Mobile": "?0",
+        "Sec-Ch-Ua-Platform": '"Windows"',
+        "Sec-Fetch-Dest": "document",
+        "Sec-Fetch-Mode": "navigate",
+        "Sec-Fetch-Site": "none",
+        "Sec-Fetch-User": "?1",
+        "Upgrade-Insecure-Requests": "1",
+    },
+    "api": {
+        "Accept": "application/json, text/plain, */*",
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+        "Sec-Fetch-Dest": "empty",
+        "Sec-Fetch-Mode": "cors",
+        "Sec-Fetch-Site": "same-origin",
+        "X-Requested-With": "XMLHttpRequest",
+    },
+    "mobile": {
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "zh-CN,zh;q=0.9",
+        "Sec-Ch-Ua-Mobile": "?1",
+        "Sec-Ch-Ua-Platform": '"Android"',
+        "Sec-Fetch-Dest": "document",
+        "Sec-Fetch-Mode": "navigate",
+        "Sec-Fetch-User": "?1",
+        "Upgrade-Insecure-Requests": "1",
+    },
+}
+HEADER_PRESET_NAMES = tuple(HEADER_PRESETS)
+
+
 # 站点/默认配置里允许出现的"参数类"键。新增参数时改这里即可。
 DEFAULT_SETTINGS: Dict[str, Any] = {
     "delay": 1.0,           # 同一域名两次请求之间的最小间隔（秒）
@@ -72,6 +112,12 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "headers": {},          # 额外请求头，与 DEFAULT_HEADERS 合并
     "user_agent": None,     # 指定单个 UA（优先级最高）
     "user_agents": [],      # 指定 UA 池，随机挑选
+    # 以下为 1.35.0 新增的抓取加固项
+    "include_frames": False,   # 渲染时把同源 iframe 内容拼回主文档
+    "include_shadow": False,   # 渲染时把 Shadow DOM 内容拼回主文档
+    "max_consecutive_errors": 8,  # 连续页面失败达到该值就熔断，避免空转
+    "header_preset": "none",   # 请求头预设：none / chrome / api / mobile
+    "strict_delay": False,     # true = 同域名全局排队（并发也不会叠加速率）
 }
 
 # 字段规则的合法选项。写错选项直接报错，比默默忽略更省时间。
@@ -83,7 +129,7 @@ _FIELD_KEYS = {
 _SITE_KEYS = set(DEFAULT_SETTINGS) | {
     "name", "start_urls", "output", "unique_by", "list", "next", "detail",
     "source", "aliases", "variables", "cursor", "request", "login",
-    "actions", "detail_actions",
+    "actions", "detail_actions", "download",
 }
 
 # start_urls / 请求体里允许出现的占位符：固定的 keyword / page，加上站点自定义变量
@@ -145,12 +191,25 @@ def _as_str(value: Any, where: str, *, allow_empty: bool = False) -> str:
 
 
 def _validate_selector(selector: str, where: str) -> str:
-    """在加载配置时就编译 CSS 选择器，避免跑到一半才抛 SelectorSyntaxError。"""
+    """在加载配置时就编译选择器，避免跑到一半才抛语法错误。
+
+    选择器以 ``xpath:`` 开头时按 XPath 校验（用 lxml 编译），否则按 CSS 校验。
+    """
+    text = str(selector).strip()
+    if text.lower().startswith("xpath:"):
+        expr = text[len("xpath:"):].strip()
+        if not expr:
+            raise ConfigError(f"{where}：xpath 选择器不能为空")
+        try:
+            etree.XPath(expr)
+        except etree.XPathSyntaxError as exc:
+            raise ConfigError(f"{where}：XPath 非法（{text!r}）：{exc}") from exc
+        return f"xpath:{expr}"
     try:
-        soupsieve.compile(selector)
+        soupsieve.compile(text)
     except soupsieve.SelectorSyntaxError as exc:
         raise ConfigError(f"{where}：CSS 选择器非法（{selector!r}）：{exc}") from exc
-    return selector
+    return text
 
 
 def _as_replace(value: Any, where: str) -> List[Tuple[str, str]]:
@@ -590,6 +649,74 @@ class DetailRule:
         return cls(url_from=url_from.strip(), fields=fields)
 
 
+@dataclass
+class DownloadRule:
+    """附件下载规则：把某字段里的文件地址下载到本地目录。
+
+    命名模板支持用条目字段拼名，例如 ``{title}_{id}``；留空时用 URL 里的文件名。
+    ``ext`` 留空则按响应 Content-Type / URL 后缀推断。
+    """
+
+    url_from: str
+    directory: str = "data/files"
+    name: str = ""
+    ext: str = ""
+    max_size: int = 20 * 1024 * 1024
+    min_size: int = 0
+    overwrite: bool = False
+
+    @classmethod
+    def parse(cls, raw: Any, where: str) -> "DownloadRule":
+        if not isinstance(raw, dict):
+            raise ConfigError(f"{where}：应为映射，包含 url_from 和 dir")
+        unknown = set(raw) - {
+            "url_from", "dir", "directory", "name", "ext",
+            "max_size", "min_size", "overwrite",
+        }
+        if unknown:
+            raise ConfigError(f"{where}：不支持的配置项 {sorted(unknown)}")
+        url_from = raw.get("url_from")
+        if not isinstance(url_from, str) or not url_from.strip():
+            raise ConfigError(f"{where}：缺少 url_from（哪个字段里存文件地址）")
+        directory = raw.get("dir") or raw.get("directory") or "data/files"
+        if not isinstance(directory, str) or not directory.strip():
+            raise ConfigError(f"{where}.dir：需要非空目录路径")
+        name = raw.get("name") or ""
+        if not isinstance(name, str):
+            raise ConfigError(f"{where}.name：需要字符串模板")
+        ext = raw.get("ext") or ""
+        if not isinstance(ext, str):
+            raise ConfigError(f"{where}.ext：需要字符串，如 .pdf")
+        ext = ext.strip()
+        if ext and not ext.startswith("."):
+            ext = "." + ext
+
+        def _size(value: Any, default: int, label: str) -> int:
+            if value is None:
+                return default
+            try:
+                number = int(value)
+            except (TypeError, ValueError):
+                raise ConfigError(f"{where}.{label}：需要整数字节数") from None
+            if number < 0 or number > 1024 * 1024 * 1024:
+                raise ConfigError(f"{where}.{label}：需要在 0 ~ 1GB 之间")
+            return number
+
+        max_size = _size(raw.get("max_size"), 20 * 1024 * 1024, "max_size")
+        min_size = _size(raw.get("min_size"), 0, "min_size")
+        if max_size and min_size and min_size > max_size:
+            raise ConfigError(f"{where}：min_size 不能大于 max_size")
+        return cls(
+            url_from=url_from.strip(),
+            directory=directory.strip(),
+            name=name.strip(),
+            ext=ext,
+            max_size=max_size,
+            min_size=min_size,
+            overwrite=_as_bool(raw.get("overwrite", False), f"{where}.overwrite"),
+        )
+
+
 # ---------------------------------------------------------------------------
 # 账号自动登录规则
 # ---------------------------------------------------------------------------
@@ -700,6 +827,14 @@ class SiteConfig:
     # 页面动作：渲染后先点 / 滚 / 填，再取值（需要 render: true）
     actions: List[PageAction] = field(default_factory=list)
     detail_actions: List[PageAction] = field(default_factory=list)
+    # 抓取加固（1.35.0）
+    include_frames: bool = False      # 渲染时把同源 iframe 内容拼回主文档
+    include_shadow: bool = False      # 渲染时把 Shadow DOM 内容拼回主文档
+    max_consecutive_errors: int = 8   # 连续失败达到该值就熔断
+    header_preset: str = "none"       # 请求头预设：none / chrome / api / mobile
+    strict_delay: bool = False        # 同域名全局排队（并发不叠加速率）
+    # 附件下载（1.35.0）
+    download: Optional[DownloadRule] = None
 
     @property
     def field_names(self) -> List[str]:
@@ -908,6 +1043,23 @@ def _parse_site(key: str, raw: Any, defaults: Dict[str, Any]) -> SiteConfig:
                 f"{where}.detail_actions：还没有配置 detail，详情页动作不会生效"
             )
 
+    header_preset = str(merged.get("header_preset", "none") or "none").strip().lower()
+    if header_preset not in HEADER_PRESETS:
+        raise ConfigError(
+            f"{where}.header_preset：需要 {' / '.join(HEADER_PRESET_NAMES)}，"
+            f"当前是 {header_preset!r}"
+        )
+
+    download_rule = None
+    if raw.get("download") is not None:
+        download_rule = DownloadRule.parse(raw["download"], f"{where}.download")
+        known_fields = set(list_rule.fields) | set(detail.fields if detail else {})
+        if download_rule.url_from not in known_fields:
+            raise ConfigError(
+                f"{where}.download.url_from={download_rule.url_from!r} 不在字段里；"
+                f"可用：{sorted(known_fields)}"
+            )
+
     if cursor is not None:
         if any("{page}" in url for url in start_urls) or (
             request is not None and request.has_placeholder("page")
@@ -972,6 +1124,16 @@ def _parse_site(key: str, raw: Any, defaults: Dict[str, Any]) -> SiteConfig:
         login=login_rule,
         actions=actions,
         detail_actions=detail_actions,
+        include_frames=_as_bool(merged.get("include_frames", False), f"{where}.include_frames"),
+        include_shadow=_as_bool(merged.get("include_shadow", False), f"{where}.include_shadow"),
+        max_consecutive_errors=_as_int(
+            merged.get("max_consecutive_errors", 8),
+            f"{where}.max_consecutive_errors",
+            minimum=1,
+        ),
+        header_preset=header_preset,
+        strict_delay=_as_bool(merged.get("strict_delay", False), f"{where}.strict_delay"),
+        download=download_rule,
     )
 
     # unique_by 引用不存在的字段，通常是拼写错误，直接拦下来

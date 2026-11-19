@@ -19,14 +19,14 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Optional, Sequence, Union
+from typing import Any, Dict, Optional, Sequence, Tuple, Union
 from urllib.parse import urljoin, urlparse
 from urllib.robotparser import RobotFileParser
 
 import requests
 from requests.adapters import HTTPAdapter
 
-from .config import DEFAULT_USER_AGENTS, SiteConfig
+from .config import DEFAULT_USER_AGENTS, HEADER_PRESETS, SiteConfig
 from .http_cache import HttpCache, cache_path_for
 from .cdp import BrowserError, BrowserTimeout, CDPBrowser
 from .login import (
@@ -131,7 +131,8 @@ class Fetcher:
         self.session.mount("http://", adapter)
         self.session.mount("https://", adapter)
 
-        headers = dict(site.headers)
+        headers = dict(HEADER_PRESETS.get(self.site.header_preset, {}))
+        headers.update(site.headers)
         headers["User-Agent"] = self.user_agent
         if cookie:
             headers["Cookie"] = cookie
@@ -191,6 +192,8 @@ class Fetcher:
         # 这样并发只重叠网络等待时间，不会突破站点明确要求的抓取频率。
         self._throttle_lock = threading.Lock()
         self._crawl_next: Dict[str, float] = {}   # host -> 下一次允许请求的 monotonic 时间
+        # strict_delay：同域名全局排队，并发时也不会把 delay 拆成 N 份
+        self._strict_last: Dict[str, float] = {}
         self._proxy_lock = threading.Lock()
         self._robots_lock = threading.RLock()
         self._cache_lock = threading.Lock()
@@ -229,6 +232,53 @@ class Fetcher:
     def get_detail(self, url: str) -> Response:
         """抓详情页：渲染后执行 detail_actions，而不是列表页的 actions。"""
         return self.request(url, phase="detail")
+
+    def get_bytes(
+        self,
+        url: str,
+        *,
+        max_size: int = 20 * 1024 * 1024,
+        timeout: Optional[float] = None,
+    ) -> Tuple[bytes, str, str]:
+        """下载二进制内容（附件 / 图片），返回 (数据, Content-Type, Content-Disposition)。
+
+        走与抓取相同的 UA / 代理 / 登录态与限速；超过 ``max_size`` 直接抛错，
+        避免误下几百 MB 的视频。
+        """
+        if self.respect_robots and not self._allowed(url):
+            raise FetchError(f"robots.txt 不允许下载：{url}")
+        self._throttle(url)
+        session = self._session_for_thread()
+        request_headers = self._request_headers() or None
+        timeout_value = float(timeout if timeout is not None else self.site.timeout)
+        try:
+            with session.get(
+                url,
+                timeout=max(5.0, timeout_value),
+                stream=True,
+                headers=request_headers,
+                allow_redirects=True,
+            ) as resp:
+                if resp.status_code >= 400:
+                    raise FetchError(f"下载失败 HTTP {resp.status_code}：{url}")
+                chunks: list[bytes] = []
+                total = 0
+                for chunk in resp.iter_content(chunk_size=64 * 1024):
+                    if not chunk:
+                        continue
+                    total += len(chunk)
+                    if max_size and total > max_size:
+                        raise FetchError(
+                            f"文件超过 {max_size // 1024} KB 上限：{url}"
+                        )
+                    chunks.append(chunk)
+                return (
+                    b"".join(chunks),
+                    str(resp.headers.get("Content-Type", "") or ""),
+                    str(resp.headers.get("Content-Disposition", "") or ""),
+                )
+        except requests.exceptions.RequestException as exc:
+            raise FetchError(f"下载失败 {url}：{exc}") from exc
 
     def request(
         self,
@@ -737,6 +787,22 @@ class Fetcher:
         interval = max(0.0, self.site.delay)
         if self.site.jitter > 0:
             interval += random.uniform(0, self.site.jitter)
+
+        if self.site.strict_delay:
+            # 全局严格限速：同域名所有线程排队，按 delay 依次放行。
+            with self._throttle_lock:
+                last = self._strict_last.get(host)
+                start_at = now if last is None else max(now, last + interval)
+                crawl = self._crawl_delay.get(host, 0.0)
+                if crawl > 0:
+                    start_at = max(start_at, self._crawl_next.get(host, 0.0))
+                    self._crawl_next[host] = start_at + crawl
+                self._strict_last[host] = start_at
+            wait = start_at - time.monotonic()
+            if wait > 0:
+                time.sleep(wait)
+            return
+
         last_store = self._thread_last_request()
         last = last_store.get(host)
         start_at = now if last is None else max(now, last + interval)
@@ -904,6 +970,8 @@ class Fetcher:
                 wait_selector=self.site.wait_selector or "",
                 render_wait=self.site.render_wait,
                 actions=actions,
+                include_frames=self.site.include_frames,
+                include_shadow=self.site.include_shadow,
             )
         except BrowserTimeout as exc:
             raise FetchError(f"浏览器渲染超时 {url}：{exc}") from exc

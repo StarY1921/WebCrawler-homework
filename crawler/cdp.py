@@ -48,6 +48,63 @@ class PageResult:
     html: str
 
 
+_FLATTEN_TEMPLATE = """
+(() => {
+  try {
+    if (!document.body) return false;
+    const host = document.createElement('div');
+    host.id = '__webcrawler_flattened__';
+    host.style.display = 'none';
+    document.body.appendChild(host);
+    const seen = new Set();
+    function collectShadow(root) {
+      let nodes;
+      try { nodes = root.querySelectorAll('*'); } catch (e) { return; }
+      for (const el of nodes) {
+        if (el.shadowRoot && !seen.has(el)) {
+          seen.add(el);
+          const box = document.createElement('div');
+          box.className = '__shadow__';
+          box.setAttribute('data-host', (el.tagName || '').toLowerCase());
+          box.innerHTML = el.shadowRoot.innerHTML;
+          host.appendChild(box);
+          collectShadow(el.shadowRoot);
+        }
+      }
+    }
+    if (__SHADOW__) collectShadow(document);
+    if (__FRAMES__) {
+      for (const frame of document.querySelectorAll('iframe')) {
+        try {
+          const doc = frame.contentDocument;
+          if (!doc || !doc.body) continue;
+          const box = document.createElement('div');
+          box.className = '__frame__';
+          box.innerHTML = doc.body.innerHTML;
+          host.appendChild(box);
+        } catch (e) { /* 跨域 iframe 拿不到内容，跳过 */ }
+      }
+    }
+    return true;
+  } catch (e) {
+    return false;
+  }
+})()
+"""
+
+
+def _flatten_js(*, include_frames: bool, include_shadow: bool) -> str:
+    """把同源 iframe / Shadow DOM 内容拼进主文档，让 CSS 选择器能直接命中。
+
+    内容包在 ``div.__frame__`` / ``div.__shadow__`` 里，原有 class 选择器不受影响；
+    跨域 iframe 拿不到 contentDocument，自动跳过。
+    """
+    return (
+        _FLATTEN_TEMPLATE.replace("__FRAMES__", "true" if include_frames else "false")
+        .replace("__SHADOW__", "true" if include_shadow else "false")
+    )
+
+
 def find_browser() -> tuple[str, str]:
     """按 Edge → Chrome → Chromium 的顺序找可执行文件。
 
@@ -639,6 +696,8 @@ class CDPBrowser:
         render_wait: int = 0,
         actions: Sequence[PageAction] = (),
         capture: bool = False,
+        include_frames: bool = False,
+        include_shadow: bool = False,
     ) -> PageResult:
         self.start()
         assert self.session is not None
@@ -700,6 +759,16 @@ class CDPBrowser:
                 logger=logging.getLogger("crawler"),
                 budget=max(30.0, total_timeout),
             )
+
+        if include_frames or include_shadow:
+            try:
+                self._evaluate(
+                    _flatten_js(
+                        include_frames=include_frames, include_shadow=include_shadow
+                    )
+                )
+            except BrowserError:
+                pass
 
         try:
             final_url = str(self._evaluate("location.href") or self._final_url or url)

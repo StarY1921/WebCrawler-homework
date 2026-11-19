@@ -86,6 +86,24 @@ fetch('/api/items').then(function (r) { return r.json(); }).then(function () {
 });
 </script></body></html>"""
             self.send_response(200)
+        elif self.path.startswith("/xpath"):
+            body = b"""<html><body>
+<div class="row"><b>Alpha</b><a href="/a/1">a1</a></div>
+<div class="row"><b>Beta</b><a href="/a/2">a2</a></div>
+</body></html>"""
+            self.send_response(200)
+        elif self.path.startswith("/files"):
+            body = b"""<html><body>
+<div class="item"><span>sample</span><a href="/file/sample.pdf">download</a></div>
+</body></html>"""
+            self.send_response(200)
+        elif self.path.startswith("/file/sample.pdf"):
+            body = b"%PDF-1.4\n% webcrawler health check\n"
+            content_type = "application/pdf"
+            self.send_response(200)
+        elif self.path.startswith("/broken"):
+            body = b"boom"
+            self.send_response(500)
         elif self.path.startswith("/data"):
             ok = "sid=health" in (self.headers.get("Cookie") or "")
             text = "scheduled" if "oid=scheduled" in self.path else "secret"
@@ -629,6 +647,133 @@ def check_api_capture() -> list[Result]:
     return results
 
 
+def check_crawl_enhancements() -> list[Result]:
+    """1.35.0 抓取增强：XPath、附件下载、连续失败熔断。"""
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    folder = OUT / "enhancements"
+    if folder.exists():
+        shutil.rmtree(folder)
+    base = f"http://127.0.0.1:{port}"
+    results: list[Result] = []
+
+    def make_config(name: str, text: str) -> Path:
+        path = folder / name / "config" / "sites.yaml"
+        path.parent.mkdir(parents=True)
+        path.write_text(text.replace("__BASE__", base), encoding="utf-8")
+        return path
+
+    try:
+        xpath_config = make_config(
+            "xpath",
+            """sites:
+  xpath_demo:
+    name: XPath 演示
+    start_urls: ["__BASE__/xpath"]
+    respect_robots: false
+    list:
+      container: "xpath://div[@class='row']"
+      fields:
+        title: "xpath:.//b"
+        link:
+          selector: "xpath:.//a"
+          attr: href
+    output: "data/xpath"
+""",
+        )
+        proc = run(
+            [str(EXE), "--cli", "-c", str(xpath_config), "run", "xpath_demo", "-f", "jsonl"],
+            cwd=xpath_config.parent.parent,
+        )
+        out_file = xpath_config.parent.parent / "data" / "xpath.jsonl"
+        text = out_file.read_text(encoding="utf-8") if out_file.is_file() else ""
+        rows = len(text.splitlines())
+        results.append(
+            Result(
+                "XPath 选择器",
+                proc.returncode == 0 and rows == 2 and "Alpha" in text,
+                f"exit={proc.returncode} rows={rows}",
+            )
+        )
+
+        download_config = make_config(
+            "download",
+            """sites:
+  download_demo:
+    name: 附件下载
+    start_urls: ["__BASE__/files"]
+    respect_robots: false
+    list:
+      container: "div.item"
+      fields:
+        title: "span"
+        file:
+          selector: "a"
+          attr: href
+    download:
+      url_from: file
+      dir: "data/files"
+      name: "{title}"
+    output: "data/download"
+""",
+        )
+        proc = run(
+            [
+                str(EXE), "--cli", "-c", str(download_config),
+                "run", "download_demo", "-f", "jsonl",
+            ],
+            cwd=download_config.parent.parent,
+        )
+        saved = download_config.parent.parent / "data" / "files" / "sample.pdf"
+        results.append(
+            Result(
+                "附件下载",
+                proc.returncode == 0
+                and saved.is_file()
+                and saved.read_bytes().startswith(b"%PDF"),
+                f"exit={proc.returncode} saved={saved.is_file()}",
+            )
+        )
+
+        breaker_config = make_config(
+            "breaker",
+            """sites:
+  breaker_demo:
+    name: 熔断演示
+    start_urls:
+      - "__BASE__/broken/1"
+      - "__BASE__/broken/2"
+      - "__BASE__/broken/3"
+    respect_robots: false
+    max_consecutive_errors: 2
+    list:
+      container: "div.item"
+      fields:
+        t: "span"
+    output: "data/breaker"
+""",
+        )
+        proc = run(
+            [
+                str(EXE), "--cli", "-c", str(breaker_config),
+                "run", "breaker_demo", "-f", "jsonl",
+            ],
+            cwd=breaker_config.parent.parent,
+        )
+        output = (proc.stdout or "") + (proc.stderr or "")
+        results.append(
+            Result(
+                "连续失败熔断",
+                proc.returncode == 1 and "熔断" in output,
+                f"exit={proc.returncode}",
+            )
+        )
+    finally:
+        server.shutdown()
+    return results
+
+
 def check_admin_cli() -> list[Result]:
     """运行历史 / 任务健康 / 配置导出 / API 令牌：几秒能跑完的管理类命令。"""
     folder = OUT / "admin"
@@ -1122,6 +1267,7 @@ def main() -> int:
     results.extend(check_accounts_fallback())
     results.append(check_page_actions())
     results.extend(check_api_capture())
+    results.extend(check_crawl_enhancements())
     results.extend(check_admin_cli())
     results.append(check_quality_report())
     results.append(check_config_static())

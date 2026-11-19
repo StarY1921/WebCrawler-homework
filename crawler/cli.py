@@ -1612,6 +1612,7 @@ def _cmd_run(site: SiteConfig, args: argparse.Namespace) -> int:
 
     pending_failures = 0
     spider: Optional[Spider] = None
+    downloader: Any = None
     state, fallback_states = _prepare_run_state(site, args, logger)
     try:
         with Fetcher(
@@ -1625,12 +1626,22 @@ def _cmd_run(site: SiteConfig, args: argparse.Namespace) -> int:
             use_cache=not args.no_cache,
             cache_path=cache_path_for(args.out or site.output),
         ) as fetcher:
+            if site.download is not None and not args.dry_run:
+                from .download import Downloader
+
+                downloader = Downloader(
+                    site.download,
+                    fetcher,
+                    logger=logger,
+                    base_dir=state_base_dir(Path(str(args.config))),
+                )
             spider = Spider(
                 site, fetcher, on_item, logger,
                 keyword=keyword, variables=variables, max_items=args.limit,
                 should_skip=pipeline.contains if pipeline is not None else None,
                 on_page_error=on_page_error,
                 concurrency=concurrency,
+                downloader=downloader,
             )
             stats = spider.run()
             cache_hits = fetcher.cache_hits
@@ -1675,7 +1686,12 @@ def _cmd_run(site: SiteConfig, args: argparse.Namespace) -> int:
         except AlertError as exc:
             logger.warning("告警未发送：%s", exc)
     # Non-zero when nothing was written and at least one page-level error occurred
-    exit_code = 1 if (stats.items == 0 and stats.errors > 0) else 0
+    if getattr(stats, "aborted", False):
+        print(f"警告：{stats.abort_reason}", file=sys.stderr)
+    exit_code = 1 if (
+        getattr(stats, "aborted", False)
+        or (stats.items == 0 and stats.errors > 0)
+    ) else 0
     _record_history(
         site,
         args,
@@ -1686,7 +1702,10 @@ def _cmd_run(site: SiteConfig, args: argparse.Namespace) -> int:
         elapsed=stats.elapsed,
         added=stats.added,
         changed=stats.changed,
-        note="dry-run" if args.dry_run else "",
+        note=(
+            "dry-run" if args.dry_run
+            else (str(getattr(stats, "abort_reason", ""))[:200] if exit_code else "")
+        ),
     )
     return exit_code
 
@@ -1832,6 +1851,18 @@ def _print_summary(
             f"失败清单     : {pending_failures} 条待重跑"
             f"（{name} retry {site.key}）"
         )
+    downloads = int(getattr(stats, "downloads", 0) or 0)
+    download_errors = int(getattr(stats, "download_errors", 0) or 0)
+    if downloads or download_errors:
+        size = int(getattr(stats, "download_bytes", 0) or 0)
+        line = f"附件下载     : {downloads} 个"
+        if size:
+            line += f"（{size / (1024 * 1024):.2f} MB）"
+        if download_errors:
+            line += f" · 失败 {download_errors}"
+        print(line)
+    if getattr(stats, "aborted", False):
+        print(f"熔断         : {stats.abort_reason}")
     if change is not None:
         if change.baseline:
             print("变更         : 已建立快照基线（下次运行开始比较）")

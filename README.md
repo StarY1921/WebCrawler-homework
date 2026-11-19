@@ -1,8 +1,8 @@
 # 配置化网页爬虫
 
-[![Version](https://img.shields.io/badge/version-1.34.0-D9F24B)](https://github.com/StarY1921/WebCrawler-homework)
+[![Version](https://img.shields.io/badge/version-1.35.0-D9F24B)](https://github.com/StarY1921/WebCrawler-homework)
 [![Python](https://img.shields.io/badge/python-3.9%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![Tests](https://img.shields.io/badge/tests-594%20passed-brightgreen)](tests)
+[![Tests](https://img.shields.io/badge/tests-614%20passed-brightgreen)](tests)
 [![Platform](https://img.shields.io/badge/platform-Windows-0078D4?logo=windows)](https://www.microsoft.com/windows)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -27,6 +27,9 @@
 - 选择器自愈：字段可配置 `alternates` 备用选择器，主选择器失效时自动回退，不用等站点改版后手工修
 - 页面动作：`render: true` 的站点可以加 `actions` / `detail_actions`，渲染后先点「加载更多」、滚到底、往搜索框里填字、按 Enter，再取 HTML。写法是一行一条：`click "#more" x3 wait 1.2` / `scroll bottom` / `type "#kw" 猫` / `press Enter` / `wait 1`；找不到元素只记警告、不中断整页，界面站点编辑器的「页面动作」和「详情页动作」两个输入框与 YAML 等价
 - 接口识别：浏览器导出的 HAR 文件或 `probe` 捕获的页面 XHR，都能自动分析出「条目数组 + 字段 + 分页参数 + 请求头 / POST 体」，一键生成 JSON 站点配置；界面站点编辑器也加了「识别接口（XHR）」按钮
+- XPath 选择器：字段与容器都支持 `xpath:` 前缀（如 `xpath://div[@class='item']`），CSS 选不到的结构可以换 XPath；渲染时还能可选合并同源 iframe 与 Shadow DOM 内容
+- 附件下载：站点配置 `download` 后，条目里的 PDF / 图片 / 附件按命名模板存到本地目录，支持大小上下限、同名去重与覆盖开关
+- 抗封禁加固：`header_preset`（chrome / api / mobile 请求头）、`strict_delay`（同域名全局排队，并发不叠加速率）、`max_consecutive_errors`（连续失败熔断，避免空转）
 - 登录接管：自动登录遇到验证码 / 短信 / 扫码时，账号窗口点「人工接管」（或 `accounts login <站点> <账号> --takeover`）打开可见浏览器，由本人完成后把这份账号的 Cookie 加密存下来；不识别、不绕过验证码
 - 运行历史与任务健康：每轮写一条 `data/run-history.jsonl`；`tasks` 命令或界面「定时任务 → 任务健康」看上次运行、条数、失败与超期，可核对 Windows 计划任务是否还在；`tasks --webhook` 可在有异常时发告警，适合每日巡检
 - 运行历史窗口：「最近运行 → 全部」看命令行 / 界面 / 计划任务 / API 的每一轮，卡片上另有一行近 7 天轮数、条数与失败汇总
@@ -54,7 +57,7 @@
 - 账号密码自动登录：配置 `login` 选择器后，无验证码的普通表单会自动填表并保存登录态；验证码 / 2FA 一律停下交给人，不破解；需要时可用「人工接管」在可见浏览器里完成后保存
 - 账号文件与登录态都用 Windows DPAPI 加密，密码不回显、不进日志；支持 Cookie 头、storage_state、CSV / JSON 批量导入
 - 界面：保留石墨酸柠 / 冷钢灰配色，卡片改为圆角面板、按钮改为胶囊形，中文用微软雅黑、数字用 Segoe UI，整体更接近网页仪表盘
-- 附带 594 个离线测试，不联网也能验证整条链路
+- 附带 614 个离线测试，不联网也能验证整条链路
 
 ## 目录结构
 
@@ -925,6 +928,12 @@ JSON 源可以直接在站点表单里编辑：数据源切到「JSON 接口」�
 | `wait_until` | `domcontentloaded` | 导航等待策略：`commit` / `domcontentloaded` / `load` / `networkidle`（网络空闲 0.5 秒） |
 | `actions` | 无 | 列表页渲染后执行的动作，一行一条，见下方「页面动作」；需要 `render: true` |
 | `detail_actions` | 无 | 详情页渲染后执行的动作，写法同 `actions`；需要 `detail` |
+| `include_frames` | `false` | 渲染时把同源 iframe 的内容并回主文档（跨域 iframe 拿不到，跳过） |
+| `include_shadow` | `false` | 渲染时把 Shadow DOM 的内容并回主文档，CSS 选择器可直接命中 |
+| `header_preset` | `none` | 请求头预设：`none` / `chrome` / `api` / `mobile`；仍可叠加自定义 `headers` |
+| `strict_delay` | `false` | `true` 时同域名全局排队，并发线程也按 `delay` 依次放行 |
+| `max_consecutive_errors` | `8` | 连续 N 次页面失败就熔断结束本轮，避免站点不可用时空转 |
+| `download` | 无 | 附件下载：`{url_from, dir?, name?, ext?, max_size?, min_size?, overwrite?}`，`url_from` 必须是字段名 |
 | `storage_state` | 无 | 登录态文件（Playwright JSON 结构：`cookies` + `origins.localStorage`）。`login` 生成的文件已 DPAPI 加密；HTTP 取 Cookie，render 连 localStorage 一起恢复。默认自动找 `data/<站点>.storage.json` |
 | `login` | 无 | 账号密码自动登录：`{url, username, password, submit?, success?, captcha?}`；检测到验证码 / 2FA 会停止，交回人工登录 |
 | `encoding` | 自动 | 强制编码，如 `gbk` |
@@ -1021,6 +1030,48 @@ JSON 源可以直接在站点表单里编辑：数据源切到「JSON 接口」�
   剩余动作跳过、继续抓取
 - 界面站点编辑器的「页面动作 / 详情页动作」就是这两个键，填了会自动打开 JS 渲染
 - 只会做点击 / 滚动 / 输入这类页面操作，不执行任意 JS，也不碰验证码
+
+**9. 结构不规整，CSS 选不到（XPath）**：
+
+字段和容器都可以写 `xpath:` 前缀，例如「取第 2 个兄弟节点」「取某个文本等于 X 的父节点」这类
+CSS 表达不了的结构：
+
+```yaml
+    list:
+      container: "xpath://div[@class='row' and .//span[text()='标题']]"
+      fields:
+        title: "xpath:.//b"
+        link:
+          selector: "xpath:.//a"
+          attr: href
+        price: "xpath:.//span[starts-with(@class,'price')]/text()"
+```
+
+XPath 结果可以是元素，也可以是 `text()` / 属性字符串；`attr: href` 等规则照常生效。
+渲染时如果内容在 iframe 或 Shadow DOM 里，加上 `include_frames: true` /
+`include_shadow: true`，程序会把它们的内容并回主文档，原 class 选择器继续可用。
+
+**10. 下载附件（PDF / 图片 / 压缩包）**：
+
+```yaml
+    list:
+      container: "div.item"
+      fields:
+        title: "h2"
+        file:
+          selector: "a[href$='.pdf']"
+          attr: href
+    download:
+      url_from: file            # 必须是上面的字段名
+      dir: data/files           # 相对程序目录；也可写绝对路径
+      name: "{title}"           # 命名模板，支持字段与 {index}
+      max_size: 20480           # KB，单个文件上限（默认 20 MB）
+      min_size: 1024            # 小于该字节数跳过（可选）
+      overwrite: false          # 同名文件默认加 _2 后缀
+```
+
+下载走与抓取相同的登录态 / 代理 / UA 与限速，并遵守 robots；失败只记统计，不影响条目落盘。
+运行摘要会多一行「附件下载 N 个（X MB）· 失败 M」。
 
 ## 接口识别：HAR 导入与 probe
 
@@ -1294,12 +1345,13 @@ python -m unittest discover -s tests -t . -v
 - `test_config_io.py`：配置导出 / 合并 / 覆盖 / 跳过、坏配置不落盘
 - `test_cli_admin.py`：`tasks` / `config` / `api` 命令与运行历史写入
 - `test_har.py`：JSON 结构推断、HAR 解析、请求头过滤、页码模板、站点生成与 CLI 写回
+- `test_advanced.py`：XPath 取值 / 容器 / 翻页、iframe / Shadow JS、附件下载与命名、熔断、请求头预设、编辑器往返
 - `test_mysql.py`：MySQL upsert（`ON DUPLICATE KEY UPDATE`）与无唯一键回退
 
 ### 系统体检
 
 ```powershell
-python tools\health_check.py            # 打包版、干净目录、12 个预设、登录、账号、动作、接口捕获、HAR 导入、任务健康、配置导出、API 令牌、质量与变更历史、Excel
+python tools\health_check.py            # 打包版、干净目录、12 个预设、登录、账号、动作、接口捕获、HAR 导入、XPath、附件下载、熔断、任务健康、配置导出、API 令牌、质量与变更历史、Excel
 python tools\health_check.py --scheduler # 额外创建/执行/删除一个真实 Windows 计划任务
 ```
 

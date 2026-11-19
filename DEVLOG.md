@@ -17,9 +17,9 @@
 
 ## 1. 当前基线（2026-11-08）
 
-- 版本：`1.34.0`（2026-11-19）：接口识别（HAR 导入 / probe 捕获 / 界面识别接口）、
-  JSON 根容器 `$`、页码自动模板化；运行历史与告警保持 1.33.0。
-- 下一版：`1.34.1`（修复与完善）；不兼容改动才升 `2.0.0`。
+- 版本：`1.35.0`（2026-11-19）：XPath / iframe / Shadow DOM、附件下载、
+  请求头预设、严格限速、连续失败熔断；接口识别保持 1.34.0。
+- 下一版：`1.35.1`（修复与完善）；不兼容改动才升 `2.0.0`。
 - 入口：`launcher_gui.py`（统一入口：默认图形界面，`--cli` 命令行）；成品在 `WebCrawler/`。
 - 内核：`crawler/config.py` → `fetcher.py` → `parser.py` → `spider.py` → `pipeline.py` / `storage.py` / `storage_mysql.py`；界面在 `crawler/ui/`，只调用内核 API。
 - B 站：`crawler/bilibili.py` 负责匿名 buvid 获取与风控识别，`Fetcher` 在首次请求
@@ -57,6 +57,12 @@
   HAR 与 probe 共用；`crawler/cdp.py` 的 `navigate(capture=True)` 记录
   XHR / fetch 响应并通过 `Network.getResponseBody` 取正文。
   CLI 是 `har` / `probe`，界面入口在站点编辑器「识别接口（XHR）」。
+- 抓取增强：`crawler/parser.py` 的 `xpath:` 前缀（字段 / 容器 / next，
+  lxml 解析，与 CSS 可混用）；`crawler/cdp.py` 的 `include_frames` /
+  `include_shadow` 把 iframe 与 Shadow DOM 内容拼进主文档；
+  `crawler/download.py` 负责附件下载与命名；`Fetcher` 支持
+  `header_preset`、`strict_delay` 与 `get_bytes`；`Spider` 的
+  `max_consecutive_errors` 触发熔断（`CrawlAborted`）。
 - 一句话建任务：`crawler/task_intent.py` 用本地规则解析频率 / 时间 / 站点 / 关键词 / 告警，
   `crawler/ui/task_confirm.py` 负责预填确认；创建仍走 `crawler/scheduler.py`，不调用大模型。
 - 一键抓：`crawler/ui/quick_crawl.py` 负责 URL 输入、自动识别与候选选择；识别逻辑复用
@@ -1389,6 +1395,45 @@
   - probe 不会替人点击，需要交互的页面仍要 HAR 或先配 render + actions；
   - 界面回填后 JSON 源的页数仍被固定为 1（编辑器既有行为），多页请在 CLI
     用 `--pages` 生成，或手改 YAML 的 `max_pages`。
+
+### 2026-11-19 · 解析 / 下载 / 抗封禁三件套（1.35.0）
+
+- **目标**：负责人说「全部」，把剩余三个方向（B 解析、C 下载、D 抗封禁）一次做完。
+- **做了什么**：
+  - XPath：`parser` 支持 `xpath:` 前缀的字段 / 容器 / `next`；lxml 树按需构建，
+    CSS 与 XPath 可混用，结果支持元素、`text()`、属性；配置加载时用 lxml 编译校验。
+  - iframe / Shadow DOM：`CDPBrowser.navigate(include_frames/include_shadow)` 注入
+    一段 JS，把同源 iframe 与 shadowRoot 内容塞进隐藏容器再取 outerHTML，
+    原 class 选择器照常命中；跨域 iframe 静默跳过。
+  - 附件下载：`config.DownloadRule` + `crawler/download.py`；`Fetcher.get_bytes`
+    流式读取并限制大小；`Spider` 在条目写入后下载，统计下载数 / 失败 / 字节，
+    CLI 摘要与 GUI 日志展示。
+  - 抗封禁：`header_preset` 三套常见请求头（chrome / api / mobile）；
+    `strict_delay` 用全局 host 时间槽替代按线程节流；`max_consecutive_errors`
+    在 `_report_page_error` 累计，达到阈值抛 `CrawlAborted`，`run()` 捕获后
+    标记 `stats.aborted` 并返回，CLI 退出码 1、历史备注熔断原因。
+  - GUI 编辑器新增对应字段（请求头预设下拉、三个开关、熔断阈值、下载五项），
+    与 YAML 双向往返。
+- **关键决定**：
+  - XPath 与 CSS 混用时按"每条数据一个 lxml 子树"处理，不做全页 DOM 转换，
+    避免大页面双份解析；CSS 容器命中仍走 BeautifulSoup，保持原路径不变。
+  - iframe / Shadow 合并只做同源、只做一层容器，不递归展开跨域内容，
+    也不改变原始页面结构（隐藏 div 追加，不替换原节点）。
+  - 下载只做"下载 + 落盘 + 去重"，不做断点续传；大小上限默认 20 MB，
+    防止把视频当附件误下。
+  - 熔断只统计页面级失败，不把"某条详情 404"当成站点故障的唯一定论；
+    阈值默认 8，给的余量比 5 大，避免正常站点偶发失败被误熔断。
+  - `download` 写在站点级而不是命令行，保证定时任务与界面行为一致。
+- **验证**：
+  - 614 个离线测试通过（新增 20 个）；GUI 探针验证新字段回填与 `_collect`。
+  - 体检新增「XPath 选择器」「附件下载」「连续失败熔断」本地端到端检查，
+    本次 38/38 通过、2 个外网预设 DNS 跳过（共 40 项）。
+  - ruff 全绿，源码与打包版 `--smoke` 退出码 0。
+- **未决 / 下次入口**：
+  - 附件下载没有断点续传与并发下载，几十个 PDF 的站点会按条目顺序慢慢下；
+  - XPath 只支持单文档，不处理命名空间前缀（svg 等需要 `local-name()`）；
+  - Shadow DOM 合并只展开一层 shadowRoot，不递归到 slot 投影后的内容；
+  - 请求头预设不包含 Cookie / 签名，反爬更强的站点仍需登录态或人工复现请求。
 
 ### 条目模板
 

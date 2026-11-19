@@ -57,6 +57,28 @@ from .picker import PickerDialog
 
 _KEY_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_]{0,31}$")
 
+_HEADER_PRESET_OPTIONS = (
+    ("默认（无）", "none"),
+    ("Chrome 浏览器", "chrome"),
+    ("JSON 接口", "api"),
+    ("移动端", "mobile"),
+)
+
+
+def _preset_label(value: str) -> str:
+    for label, raw in _HEADER_PRESET_OPTIONS:
+        if raw == value:
+            return label
+    return _HEADER_PRESET_OPTIONS[0][0]
+
+
+def _preset_value(label: str) -> str:
+    text = str(label or "").strip()
+    for shown, raw in _HEADER_PRESET_OPTIONS:
+        if shown == text:
+            return raw
+    return "none"
+
 
 # ---------------------------------------------------------------------------
 # YAML helpers (pure, testable)
@@ -275,8 +297,55 @@ _FORM_OWNED_KEYS = frozenset(
         "render_wait",
         "actions",
         "detail_actions",
+        "header_preset",
+        "strict_delay",
+        "include_frames",
+        "include_shadow",
+        "max_consecutive_errors",
+        "download",
     }
 )
+
+
+def _advanced_site_dict(values: Dict[str, Any]) -> Dict[str, Any]:
+    """表单里的 1.35.0 高级项（请求头预设 / 熔断 / iframe / 附件下载）。"""
+    out: Dict[str, Any] = {}
+    preset = str(values.get("header_preset") or "none").strip().lower()
+    if preset and preset != "none":
+        out["header_preset"] = preset
+    if values.get("strict_delay"):
+        out["strict_delay"] = True
+    if values.get("include_frames"):
+        out["include_frames"] = True
+    if values.get("include_shadow"):
+        out["include_shadow"] = True
+    try:
+        limit = int(values.get("max_consecutive_errors") or 8)
+    except (TypeError, ValueError):
+        limit = 8
+    if limit != 8:
+        out["max_consecutive_errors"] = max(1, limit)
+
+    url_from = str(values.get("download_url_from") or "").strip()
+    if url_from:
+        download: Dict[str, Any] = {"url_from": url_from}
+        directory = str(values.get("download_dir") or "").strip()
+        if directory:
+            download["dir"] = directory
+        name = str(values.get("download_name") or "").strip()
+        if name:
+            download["name"] = name
+        ext = str(values.get("download_ext") or "").strip()
+        if ext:
+            download["ext"] = ext
+        try:
+            kb = int(values.get("download_max_kb") or 0)
+        except (TypeError, ValueError):
+            kb = 0
+        if kb > 0:
+            download["max_size"] = kb * 1024
+        out["download"] = download
+    return out
 
 
 def site_dict_from_form(
@@ -372,6 +441,7 @@ def site_dict_from_form(
             )
         site["source"] = "json"
         site["max_pages"] = max_pages
+        site.update(_advanced_site_dict(values))
         # JSON 源没有 next / detail / 浏览器渲染；cursor 属于高级键，保留
         if base:
             for raw_key, raw_value in base.items():
@@ -421,6 +491,8 @@ def site_dict_from_form(
             site["detail_actions"] = [
                 line.strip() for line in detail_actions_text.splitlines() if line.strip()
             ]
+
+    site.update(_advanced_site_dict(values))
 
     if base:
         for raw_key, raw_value in base.items():
@@ -487,6 +559,36 @@ def form_values_from_site(key: str, raw: Dict[str, Any]) -> Dict[str, Any]:
         "render_wait": str(raw.get("render_wait", 0)),
         "actions": _actions_text(raw.get("actions")),
         "detail_actions": _actions_text(raw.get("detail_actions")),
+        "header_preset": str(raw.get("header_preset") or "none"),
+        "strict_delay": bool(raw.get("strict_delay", False)),
+        "include_frames": bool(raw.get("include_frames", False)),
+        "include_shadow": bool(raw.get("include_shadow", False)),
+        "max_consecutive_errors": str(raw.get("max_consecutive_errors", 8)),
+        "download_url_from": str(
+            (raw.get("download") or {}).get("url_from") or ""
+        )
+        if isinstance(raw.get("download"), dict)
+        else "",
+        "download_dir": str(
+            (raw.get("download") or {}).get("dir") or "data/files"
+        )
+        if isinstance(raw.get("download"), dict)
+        else "data/files",
+        "download_name": str(
+            (raw.get("download") or {}).get("name") or ""
+        )
+        if isinstance(raw.get("download"), dict)
+        else "",
+        "download_ext": str(
+            (raw.get("download") or {}).get("ext") or ""
+        )
+        if isinstance(raw.get("download"), dict)
+        else "",
+        "download_max_kb": str(
+            int((raw.get("download") or {}).get("max_size") or 20 * 1024 * 1024) // 1024
+        )
+        if isinstance(raw.get("download"), dict)
+        else "20480",
     }
 
 
@@ -1302,6 +1404,16 @@ class SiteEditor(tk.Toplevel):
                 "render_wait": "0",
                 "actions": "",
                 "detail_actions": "",
+                "header_preset": "none",
+                "strict_delay": False,
+                "include_frames": False,
+                "include_shadow": False,
+                "max_consecutive_errors": "8",
+                "download_url_from": "",
+                "download_dir": "data/files",
+                "download_name": "",
+                "download_ext": "",
+                "download_max_kb": "20480",
             }
 
         # 底部操作栏先占位：表单再长，保存按钮也不会被滚出视野
@@ -1587,6 +1699,99 @@ class SiteEditor(tk.Toplevel):
             hint="进入详情页渲染后执行，写法与页面动作相同（可选）",
             height=2,
         )
+        hairline(extra).pack(fill="x", pady=(14, 10))
+        preset_row = tk.Frame(extra, bg=CARD)
+        preset_row.pack(fill="x", pady=(0, 8))
+        tk.Label(
+            preset_row,
+            text="请求头预设",
+            font=FONT_SMALL,
+            fg=MUTED,
+            bg=CARD,
+            width=15,
+            anchor="w",
+        ).pack(side="left")
+        self._preset_var = tk.StringVar(
+            value=_preset_label(str(initial.get("header_preset") or "none"))
+        )
+        self.vars["header_preset"] = self._preset_var
+        ttk.Combobox(
+            preset_row,
+            textvariable=self._preset_var,
+            values=[label for label, _raw in _HEADER_PRESET_OPTIONS],
+            state="readonly",
+            font=FONT_SMALL,
+            width=16,
+        ).pack(side="left")
+        self.vars["strict_delay"] = tk.BooleanVar(
+            value=bool(initial.get("strict_delay", False))
+        )
+        ttk.Checkbutton(
+            extra,
+            text="严格限速：同域名全局排队（并发不叠加速率）",
+            variable=self.vars["strict_delay"],
+        ).pack(anchor="w", pady=(2, 2))
+        self.vars["include_frames"] = tk.BooleanVar(
+            value=bool(initial.get("include_frames", False))
+        )
+        ttk.Checkbutton(
+            extra,
+            text="渲染时合并同源 iframe 内容",
+            variable=self.vars["include_frames"],
+        ).pack(anchor="w", pady=(2, 2))
+        self.vars["include_shadow"] = tk.BooleanVar(
+            value=bool(initial.get("include_shadow", False))
+        )
+        ttk.Checkbutton(
+            extra,
+            text="渲染时合并 Shadow DOM 内容",
+            variable=self.vars["include_shadow"],
+        ).pack(anchor="w", pady=(2, 2))
+        self._entry(
+            extra,
+            "max_consecutive_errors",
+            "连续失败熔断",
+            initial["max_consecutive_errors"],
+            hint="连续 N 次页面失败就停止本轮（默认 8）",
+        )
+        hairline(extra).pack(fill="x", pady=(14, 10))
+        tk.Label(
+            extra, text="附件下载（可选）", font=FONT_CODE, fg=FAINT, bg=CARD
+        ).pack(anchor="w")
+        self._download_fields = {}
+        for key, label, value, hint in (
+            (
+                "download_url_from",
+                "文件地址字段",
+                initial["download_url_from"],
+                "字段里的 PDF / 图片地址；留空表示不下载",
+            ),
+            (
+                "download_dir",
+                "保存目录",
+                initial["download_dir"],
+                "相对程序目录，如 data/files",
+            ),
+            (
+                "download_name",
+                "命名模板",
+                initial["download_name"],
+                "如 {title}_{id}，可用 {index}",
+            ),
+            (
+                "download_ext",
+                "扩展名",
+                initial["download_ext"],
+                "留空按 URL / Content-Type 推断",
+            ),
+            (
+                "download_max_kb",
+                "最大 KB",
+                initial["download_max_kb"],
+                "单个文件上限，默认 20480 KB",
+            ),
+        ):
+            self._entry(extra, key, label, value, hint=hint)
 
         self._on_source_change()
         self.bind("<Escape>", lambda _e: self.destroy())
@@ -1824,6 +2029,16 @@ class SiteEditor(tk.Toplevel):
             "render_wait": val("render_wait"),
             "actions": val("actions"),
             "detail_actions": val("detail_actions"),
+            "header_preset": _preset_value(val("header_preset")),
+            "strict_delay": val("strict_delay"),
+            "include_frames": val("include_frames"),
+            "include_shadow": val("include_shadow"),
+            "max_consecutive_errors": val("max_consecutive_errors"),
+            "download_url_from": val("download_url_from"),
+            "download_dir": val("download_dir"),
+            "download_name": val("download_name"),
+            "download_ext": val("download_ext"),
+            "download_max_kb": val("download_max_kb"),
         }
         site = site_dict_from_form(values, self._base_site)
         return key, site

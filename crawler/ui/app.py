@@ -2885,6 +2885,25 @@ class CrawlerApp(
             self._append(
                 "提示：存在失败请求，通常是个别详情页超时或被限流，可调大间隔后重跑。"
             )
+        if getattr(stats, "aborted", False):
+            self._append(
+                "ERROR   熔断：" + str(getattr(stats, "abort_reason", "") or "")
+            )
+            self._toast(
+                "连续失败已熔断 · 检查站点或调大 max_consecutive_errors",
+                WARN,
+                duration=3400,
+            )
+        downloads = int(getattr(stats, "downloads", 0) or 0)
+        download_errors = int(getattr(stats, "download_errors", 0) or 0)
+        if downloads or download_errors:
+            size = int(getattr(stats, "download_bytes", 0) or 0)
+            note = f"附件下载：{downloads} 个"
+            if size:
+                note += f"（{size / (1024 * 1024):.2f} MB）"
+            if download_errors:
+                note += f"｜失败 {download_errors}"
+            self._append(note)
         if self.preview.rows == 0:
             self.preview.clear(
                 "本轮没有写入数据 · 看日志"

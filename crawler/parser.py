@@ -25,6 +25,8 @@ from urllib.parse import urljoin
 
 from bs4 import BeautifulSoup, FeatureNotFound
 from bs4.element import Tag
+from lxml import etree
+from lxml import html as lxml_html
 
 from .config import FieldRule, NextRule, SiteConfig
 
@@ -54,15 +56,47 @@ def make_soup(html: str) -> BeautifulSoup:
     return BeautifulSoup(html, _SOUP_PARSER)
 
 
+def _is_xpath(selector: str) -> bool:
+    return str(selector).strip().lower().startswith("xpath:")
+
+
+def _xpath_expr(selector: str) -> str:
+    return str(selector).strip()[len("xpath:"):].strip()
+
+
+def _parse_lxml(scope: Any):
+    try:
+        return lxml_html.fromstring(str(scope))
+    except (etree.ParserError, etree.XMLSyntaxError, ValueError):
+        return lxml_html.fromstring("<html><body></body></html>")
+
+
 def extract_items(soup: BeautifulSoup, site: SiteConfig, base_url: str) -> List[Dict[str, Any]]:
     """按站点配置抽取一页里的所有条目。
 
     多容器时按配置顺序合并；同一个节点命中多个容器只算一条，
     避免 ``div.item`` 与 ``div.item.pinned`` 这类重叠选择器重复输出。
+    容器选择器以 ``xpath:`` 开头时按 XPath 取节点。
     """
-    seen_nodes: set[int] = set()
+    seen_nodes: set[Any] = set()
     items: List[Dict[str, Any]] = []
+    tree = None
     for selector in site.list_rule.all_containers:
+        if _is_xpath(selector):
+            if tree is None:
+                tree = _parse_lxml(soup)
+            try:
+                nodes = tree.xpath(_xpath_expr(selector))
+            except etree.XPathError:
+                nodes = []
+            for node in nodes:
+                marker = id(node)
+                if marker in seen_nodes:
+                    continue
+                seen_nodes.add(marker)
+                html = etree.tostring(node, encoding="unicode", method="html")
+                items.append(extract(make_soup(html), site.list_rule.fields, base_url))
+            continue
         for node in soup.select(selector):
             marker = id(node)
             if marker in seen_nodes:
@@ -176,8 +210,15 @@ def extract(scope: Any, fields: Dict[str, FieldRule], base_url: str) -> Dict[str
     """在给定范围（整页 soup 或某个容器 Tag）内抽取一组字段。
 
     单值字段取第一个匹配，多值字段按 multiple/join 的约定返回列表或字符串。
+    字段选择器以 ``xpath:`` 开头时按 XPath 取值（同一范围只解析一次 lxml 树）。
     """
     item: Dict[str, Any] = {}
+    tree_holder: Dict[str, Any] = {}
+
+    def scope_tree():
+        if "tree" not in tree_holder:
+            tree_holder["tree"] = _parse_lxml(scope)
+        return tree_holder["tree"]
 
     for name, rule in fields.items():
         if rule.template:
@@ -187,8 +228,7 @@ def extract(scope: Any, fields: Dict[str, FieldRule], base_url: str) -> Dict[str
             # 多值：主选择器有值就用它；没有再试备用选择器
             values: List[str] = []
             for selector in selectors:
-                nodes = scope.select(selector)
-                values = [_value(node, rule, base_url) for node in nodes]
+                values = _values(scope, selector, rule, base_url, scope_tree)
                 values = [value for value in values if value != ""]
                 if values:
                     break
@@ -198,13 +238,7 @@ def extract(scope: Any, fields: Dict[str, FieldRule], base_url: str) -> Dict[str
         # 单值：按候选顺序找第一个非空的；主选择器失败时自动用备用选择器
         value = ""
         for selector in selectors:
-            node = scope.select_one(selector)
-            candidate = _value(node, rule, base_url) if node is not None else ""
-            if candidate != "":
-                value = candidate
-                break
-            for fallback in scope.select(selector):
-                candidate = _value(fallback, rule, base_url)
+            for candidate in _values(scope, selector, rule, base_url, scope_tree):
                 if candidate != "":
                     value = candidate
                     break
@@ -215,19 +249,81 @@ def extract(scope: Any, fields: Dict[str, FieldRule], base_url: str) -> Dict[str
     return _apply_templates(item, fields)
 
 
+def _values(
+    scope: Any,
+    selector: str,
+    rule: FieldRule,
+    base_url: str,
+    scope_tree,
+) -> List[str]:
+    """按 CSS / XPath 取一个字段的所有候选值。"""
+    if _is_xpath(selector):
+        try:
+            nodes = scope_tree().xpath(_xpath_expr(selector))
+        except etree.XPathError:
+            return []
+        return [_xpath_value(node, rule, base_url) for node in nodes]
+    return [_value(node, rule, base_url) for node in scope.select(selector)]
+
+
+def _xpath_value(node: Any, rule: FieldRule, base_url: str) -> str:
+    """XPath 结果可能是字符串（text()/属性）或元素，两种都按 attr 规则取值。"""
+    attr = (rule.attr or "text").lower()
+
+    def as_text(value: Any) -> str:
+        if isinstance(value, str):
+            return value
+        if hasattr(value, "itertext"):
+            return " ".join(str(part) for part in value.itertext())
+        return str(value)
+
+    if attr == "text":
+        raw: Any = as_text(node)
+    elif attr == "html":
+        if isinstance(node, str):
+            raw = node
+        else:
+            raw = "".join(
+                etree.tostring(child, encoding="unicode", method="html")
+                for child in node
+            )
+    elif attr in _URL_ATTRS:
+        raw = node if isinstance(node, str) else (node.get(rule.attr) or "")
+        if rule.strip:
+            raw = str(raw).strip()
+        if str(raw).lower() in _INVALID_URLS:
+            return ""
+        raw = urljoin(base_url, str(raw))
+    else:
+        raw = node if isinstance(node, str) else (node.get(rule.attr) or "")
+        if rule.strip:
+            raw = str(raw).strip()
+
+    return _finalize(raw, rule)
+
+
 def find_next_url(soup: BeautifulSoup, base_url: str, rule: Optional[NextRule]) -> Optional[str]:
     """找到下一页的绝对 URL；没有规则或没有下一页时返回 None。"""
     if rule is None:
         return None
 
-    node = soup.select_one(rule.selector)
-    if node is None:
-        return None
+    if _is_xpath(rule.selector):
+        try:
+            nodes = _parse_lxml(soup).xpath(_xpath_expr(rule.selector))
+        except etree.XPathError:
+            return None
+        node: Any = nodes[0] if nodes else None
+        if node is None or rule.attr == "text":
+            return None
+        raw = node if isinstance(node, str) else node.get(rule.attr)
+    else:
+        node = soup.select_one(rule.selector)
+        if node is None:
+            return None
+        if rule.attr == "text":
+            return None
+        raw = node.get(rule.attr)
 
-    if rule.attr == "text":
-        return None
-
-    raw = node.get(rule.attr)
     if not raw or not str(raw).strip():
         return None
 
@@ -262,6 +358,11 @@ def _value(node: Tag, rule: FieldRule, base_url: str) -> str:
         if rule.strip:
             raw = str(raw).strip()
 
+    return _finalize(raw, rule)
+
+
+def _finalize(raw: Any, rule: FieldRule) -> str:
+    """所有取值方式共用的后处理：压空白 → replace → regex。"""
     if rule.strip:
         # 压缩空白放在正则之前：很多站点的文本里夹着大量换行/缩进
         raw = re.sub(r"\s+", " ", str(raw)).strip()

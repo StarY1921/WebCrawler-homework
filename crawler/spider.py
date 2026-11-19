@@ -39,6 +39,10 @@ class StopCrawl(Exception):
     """在 on_item 回调里抛出，用于提前结束整轮抓取（例如达到 --limit）。"""
 
 
+class CrawlAborted(Exception):
+    """连续失败达到上限时的熔断：停止整轮，避免持续空转或被站点封禁。"""
+
+
 @dataclass
 class Stats:
     """一轮抓取的统计。没有统计就没有优化依据。"""
@@ -52,6 +56,11 @@ class Stats:
     elapsed: float = 0.0    # 总耗时（秒）
     added: int = 0          # 与上一轮快照比，新增的键数
     changed: int = 0        # 与上一轮快照比，内容变化的键数
+    downloads: int = 0      # 成功下载的附件数
+    download_errors: int = 0  # 附件下载失败数
+    download_bytes: int = 0   # 附件总字节数
+    aborted: bool = False     # 是否因为连续失败被熔断
+    abort_reason: str = ""
 
 
 class Spider:
@@ -76,6 +85,7 @@ class Spider:
         variables: Optional[Dict[str, str]] = None,
         max_items: Optional[int] = None,
         concurrency: int = 1,
+        downloader: Optional[Any] = None,
     ) -> None:
         self.site = site
         self.fetcher = fetcher
@@ -129,6 +139,12 @@ class Spider:
         self._detail_cache: Dict[str, Dict[str, Any]] = {}
         # 本轮"看到"的条目：唯一键 → 字段值，用于变更告警与差异页
         self.snapshot: Dict[str, Dict[str, Any]] = {}
+        # 附件下载器：配置了 download 时由调用方传入
+        self.downloader = downloader
+        # 连续失败熔断：连续 N 次页面失败就停，避免无意义地空转
+        self._consecutive_errors = 0
+        self._abort_reason = ""
+        self._limit = max(1, int(site.max_consecutive_errors or 8))
 
     def _wait_if_paused(self) -> None:
         """暂停时以 100ms 粒度等待；停止指令优先于暂停。"""
@@ -144,9 +160,18 @@ class Spider:
     ) -> None:
         """把页面级失败交给界面 / 失败清单；回调本身出错不能打断抓取。
 
+        同时累计"连续失败"：达到站点配置的 max_consecutive_errors 就熔断，
+        避免站点整体不可用时一直重试、白白消耗请求。
         详情页失败时多传一个列表行快照，供失败重跑补全记录；旧的三参数回调
         仍然兼容（先按四个参数调用，TypeError 再退回三个）。
         """
+        self._consecutive_errors += 1
+        if self._consecutive_errors >= self._limit and not self._abort_reason:
+            self._abort_reason = (
+                f"连续 {self._consecutive_errors} 次页面失败（最近：{reason}），"
+                "已停止本轮；可在站点配置里调大 max_consecutive_errors"
+            )
+            self.logger.error("熔断：%s", self._abort_reason)
         if self.on_page_error is None:
             return
         try:
@@ -178,11 +203,19 @@ class Spider:
                     self._crawl(self._fill_vars(self._fill_keyword(start_url)))
             except StopCrawl:
                 self.logger.info("提前结束（达到上限或收到停止指令）")
+            except CrawlAborted as exc:
+                self.stats.aborted = True
+                self.stats.abort_reason = str(exc)
+                self.logger.error("熔断结束：%s", exc)
         finally:
             self._executor = None
             if executor is not None:
                 # 已提交的详情请求可能还在路上；等它们收尾再让调用方关闭 Fetcher。
                 executor.shutdown(wait=True)
+        if self.downloader is not None:
+            self.stats.downloads = int(getattr(self.downloader, "saved", 0))
+            self.stats.download_errors = int(getattr(self.downloader, "failed", 0))
+            self.stats.download_bytes = int(getattr(self.downloader, "bytes", 0))
         if self.stats.skipped_details:
             self.logger.info(
                 "跳过 %d 条已存在的详情页（唯一键命中，未重复请求）",
@@ -301,6 +334,8 @@ class Spider:
         ):
             if track_url:
                 visited.add(urldefrag(url)[0])
+            if self._abort_reason:
+                raise CrawlAborted(self._abort_reason)
             self._wait_if_paused()
 
             page_no = pages + 1
@@ -317,6 +352,7 @@ class Spider:
                 break
 
             pages += 1
+            self._consecutive_errors = 0
             self.stats.pages += 1
             self.logger.info("列表页 %d/%d：%s", pages, self.site.max_pages, resp.url)
             if self.on_progress is not None:
@@ -409,11 +445,30 @@ class Spider:
     # ------------------------------------------------------------------
 
     def _raise_if_limited(self) -> None:
-        """停止指令或条数上限：在提交详情请求之前先检查，避免多抓。"""
+        """停止指令、条数上限或熔断：在提交详情请求之前先检查，避免多抓。"""
+        if self._abort_reason:
+            raise CrawlAborted(self._abort_reason)
         if self.should_stop() or (
             self.max_items is not None and self.stats.items >= self.max_items
         ):
             raise StopCrawl()
+
+    def _download_attachment(self, item: Dict[str, Any]) -> None:
+        """条目写入成功后下载附件；失败只记统计，不影响这一条数据。"""
+        if self.downloader is None:
+            return
+        try:
+            path = self.downloader.handle(item)
+        except Exception as exc:  # noqa: BLE001 - 下载是附加能力
+            self.stats.download_errors += 1
+            self.logger.warning("附件下载异常：%s", exc)
+            return
+        if path is not None:
+            self.stats.downloads += 1
+            try:
+                self.stats.download_bytes += path.stat().st_size
+            except OSError:
+                pass
 
     def _handle_rows(self, rows: List[Dict[str, Any]], base_url: str) -> None:
         if self.concurrency <= 1:
@@ -487,6 +542,7 @@ class Spider:
                     if detail_url not in seen_details:
                         seen_details.add(detail_url)
                         self.stats.detail_pages += 1
+                        self._consecutive_errors = 0
                         if self.on_progress is not None:
                             self.on_progress(self.stats, "detail", detail_url)
                         self._remember_detail(detail_url, data)
@@ -496,6 +552,7 @@ class Spider:
             self._raise_if_limited()
             if self.on_item(item):
                 self.stats.items += 1
+                self._download_attachment(item)
             else:
                 self.stats.duplicates += 1
 
@@ -528,6 +585,7 @@ class Spider:
         self._remember_snapshot(item)
         if self.on_item(item):
             self.stats.items += 1
+            self._download_attachment(item)
         else:
             self.stats.duplicates += 1
 
@@ -540,6 +598,7 @@ class Spider:
             return self._detail_cache[url]
 
         data = self._fetch_detail_data(url)
+        self._consecutive_errors = 0
         self.stats.detail_pages += 1
         if self.on_progress is not None:
             self.on_progress(self.stats, "detail", url)
