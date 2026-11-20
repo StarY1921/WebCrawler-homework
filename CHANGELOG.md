@@ -11,6 +11,30 @@
 供上下文压缩或换会话时接手；本文件只保留对使用者可见的结果。
 版本号按 SemVer 2.0.0：不兼容改动进 MAJOR，新能力进 MINOR，修复进 PATCH。
 
+## [1.38.3] - 2026-11-20
+
+> 修复 Release 工作流打包失败：`build_exe.ps1` 原本是 UTF-8 无 BOM，英文 Windows 上的
+> PowerShell 5.1 按 cp1252 解码，中文 UTF-8 字节里的 `0x93 / 0x94` 被当成智能引号 `“ ”`，
+> 脚本直接解析失败（`Missing closing '}'`）。本地是 cp936，所以一直没暴露。
+
+### 修复
+
+- `build_exe.ps1`、`tools/check.ps1` 存成 **UTF-8 with BOM**：PowerShell 5.1 遇到 BOM 才按
+  UTF-8 解码，中文不会再被拆成引号；两个脚本的运行方式不变。
+- 新增回归测试：仓库内所有含非 ASCII 的 `.ps1` 必须带 UTF-8 BOM。
+
+### 验证
+
+- 模拟英文 runner（cp1252 解码 + PS 5.1 解析器）：修复前
+  `PARSE FAIL … The string is missing the terminator`，修复后 `PARSE OK`；
+- 673 个离线测试通过（新增 1 个脚本编码用例）；ruff 全绿；
+- 本地重新执行 `build_exe.ps1` 打包成功，打包版 `--cli --version` 输出 `1.38.3`、`--smoke` 0；
+- 系统体检 45 项：43 项通过、2 个外网预设 DNS 跳过。
+
+### 说明
+
+- `1.38.2` 的 tag 里脚本仍然没有 BOM，那个 Release 构建会继续失败；以 `1.38.3` 为准。
+
 ## [1.38.2] - 2026-11-20
 
 > 修复 GitHub Actions 上的 2 个测试失败：英文 Windows 被重定向的 stdout 是 cp1252，

@@ -17,9 +17,9 @@
 
 ## 1. 当前基线（2026-11-08）
 
-- 版本：`1.38.2`（2026-11-20）：修复英文 Windows / CI 上 stdout 用 cp1252 导致
-  打印中文崩溃的问题；实验功能与抓取主链路保持 1.38.1。
-- 下一版：`1.38.3`（修复与完善）；不兼容改动才升 `2.0.0`。
+- 版本：`1.38.3`（2026-11-20）：修复 Release 构建脚本在英文 Windows 上解析失败
+  （`.ps1` 缺 UTF-8 BOM）；产品代码与实验功能保持 1.38.2。
+- 下一版：`1.38.4`（修复与完善）；不兼容改动才升 `2.0.0`。
 - 入口：`launcher_gui.py`（统一入口：默认图形界面，`--cli` 命令行）；成品在 `WebCrawler/`。
 - 内核：`crawler/config.py` → `fetcher.py` → `parser.py` → `spider.py` → `pipeline.py` / `storage.py` / `storage_mysql.py`；界面在 `crawler/ui/`，只调用内核 API。
 - B 站：`crawler/bilibili.py` 负责匿名 buvid 获取与风控识别，`Fetcher` 在首次请求
@@ -1783,6 +1783,31 @@
   体检 45 项（43 通过 / 2 跳过）。
 - **未决 / 下次入口**：CI 是否转绿要在 Actions 页看；`release.yml` 只打包不跑测试，
   若想把「打包前先测」也加上，可以在 release job 里复用 ci 的步骤。
+
+### 2026-11-20 · Release 构建失败：.ps1 缺 BOM（1.38.3）
+
+- **目标**：负责人贴了 Release 工作流截图：`Build WebCrawler.exe` 3 秒失败，
+  `ParserError … Missing closing '}' in statement block`，指向 `build_exe.ps1:52`。
+- **定位**：脚本本地能跑、CI 上 3 秒就挂，基本排除逻辑问题。检查发现 `build_exe.ps1` 是
+  **UTF-8 无 BOM**；PowerShell 5.1 只在文件带 BOM 时按 UTF-8 解码，否则用系统 ANSI 代码页。
+  Actions runner 是英文系统（cp1252），中文 UTF-8 字节里常见的 `0x93 / 0x94` 正好映射成
+  智能引号 `“ ”`（PS 5.1 把这两个字符也当字符串定界符），字符串被截断 → 解析失败。
+  本地是 cp936（GBK），双字节字符把这两个字节吃掉了，所以看不出问题。
+- **做了什么**：
+  - `build_exe.ps1`、`tools/check.ps1` 重新存成 UTF-8 with BOM；
+  - 新增 `tests/test_build_scripts.py`：所有含非 ASCII 的 `.ps1` 必须带 BOM；
+  - CHANGELOG 里注明 `1.38.2` 的 Release 仍会失败，以 `1.38.3` 为准。
+- **关键决定**：
+  - 选 BOM 而不是「把脚本里的中文全删掉」：BOM 是 PS 5.1 的标准做法，保留中文提示；
+  - 选 BOM 而不是「让 workflow 用 pwsh 7」：Release 里显式 `shell: powershell` 是为了
+    与本地构建一致，pgwsh 7 的行为差异反而更难排查；
+  - 用测试兜住：以后再写新的 `.ps1`，忘加 BOM 会直接红。
+- **验证**：用 PS 5.1 解析器 + cp1252 解码模拟英文 runner——修复前
+  `PARSE FAIL (2 errors): The string is missing the terminator`，修复后 `PARSE OK`；
+  本地 `build_exe.ps1` 重新打包成功；673 个测试通过、ruff 全绿、打包版 `--version` 1.38.3、
+  `--smoke` 0；体检 45 项（43 通过 / 2 跳过）。
+- **未决 / 下次入口**：`v1.38.2` 的 Release 仍然会失败（tag 里脚本无 BOM），以 `v1.38.3` 为准；
+  若以后加 `installer.iss` 之类带中文的 Inno 脚本，也要确认编码（ISCC 建议 UTF-8 with BOM）。
 
 ### 条目模板
 

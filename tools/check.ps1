@@ -1,4 +1,4 @@
-# 一键检查：语法编译 + 静态检查 + 全量离线测试。
+﻿# 一键检查：语法编译 + 静态检查 + 全量离线测试。
 # 用法：powershell -ExecutionPolicy Bypass -File tools\check.ps1
 
 $ErrorActionPreference = "Stop"

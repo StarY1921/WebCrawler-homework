@@ -1,4 +1,4 @@
-# 构建 Windows 可执行文件（图形 + 命令行合并在同一个 exe）
+﻿# 构建 Windows 可执行文件（图形 + 命令行合并在同一个 exe）
 #
 # 用法：在 PowerShell 里执行
 #     .\build_exe.ps1

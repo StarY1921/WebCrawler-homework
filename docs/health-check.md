@@ -1,13 +1,13 @@
 # 系统体检报告
 
-- 时间：2026-11-20 08:40
-- 版本：1.38.2
+- 时间：2026-11-20 08:48
+- 版本：1.38.3
 - 打包版：D:\ForUse\use\code\web-crawler\WebCrawler\WebCrawler.exe
 - 结果：**43/43** 项通过（2 项跳过）
 
 | 结果 | 检查项 | 详情 |
 |---|---|---|
-| ✅ | 打包版版本号 | crawler 1.38.2 |
+| ✅ | 打包版版本号 | crawler 1.38.3 |
 | ✅ | 打包版 --smoke | exit=0 |
 | ✅ | 干净目录首次启动 | exit=0 config=True |
 | ⏭️ | 预设 quotes | 域名无法解析（本地 DNS / 上游问题，已跳过） |
@@ -48,7 +48,7 @@
 | ✅ | check-config 静态体检 | exit=0 strict=1 |
 | ✅ | JSON 游标翻页 | exit=0 rows=4 |
 | ✅ | Excel 输出可读回 | exit=0 rows=2 |
-| ✅ | API 余额 | sk-d4e…4d56 可用状态：可用；余额：CNY 27.23（充值 27.23 / 赠送 0.00） |
+| ✅ | API 余额 | sk-d4e…4d56 可用状态：可用；余额：CNY 26.80（充值 26.80 / 赠送 0.00） |
 | ✅ | 计划任务创建 | ok |
 | ✅ | 计划任务实际执行 | start=0 {"text": "scheduled"} |
 | ✅ | 计划任务清理 | ok |
