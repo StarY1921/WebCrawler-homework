@@ -1374,6 +1374,7 @@ python tools\make_archive.py                  # 输出到项目上一级目录
 python tools\make_archive.py --out D:\存档     # 指定输出目录
 python tools\make_archive.py --no-extras      # 不带 design\ 与 .screenshots\（小 13 MB）
 python tools\make_archive.py --no-git         # 不带 .git 历史（小 3.5 MB）
+python tools\make_archive.py --full           # 完整快照：连 .venv\、data\、settings.json 一起打
 ```
 
 - 产物：`WebCrawler-<版本>-<提交>-<日期>.zip`，同级再写一个 `.sha256.txt` 便于转移后校验，
@@ -1381,7 +1382,10 @@ python tools\make_archive.py --no-git         # 不带 .git 历史（小 3.5 MB�
 - 包内自带 `ARCHIVE-README.md`（怎么用、目录说明、换电脑要重做哪三件事）和可直接双击的 `WebCrawler\`；
 - 故意不带：`.venv\`、运行数据 `data\`、`settings.json`（含 MySQL 密码 / 代理池 / Webhook / API 令牌）、
   缓存与日志——前两项与机器绑定，后一项不该跟着包走；
-- 解压后 `git status` 是干净的（包内说明已列进 `.gitignore`），可以直接接着提交。
+- 解压后 `git status` 是干净的（包内说明已列进 `.gitignore`），可以直接接着提交；
+- `--full` 是「本机完整快照」：额外带 `.venv\`（约 82 MB）、`data\`、`settings.json`——
+  里面有**明文密钥**（数据库密码、Webhook、API 令牌），只在自己机器 / 加密盘之间转移，别公开分享；
+  `.venv\` 与本机 Python 路径绑定，换机后按上面的步骤重建即可。
 
 ### 包体为什么从 128 MB 降到 22 MB
 

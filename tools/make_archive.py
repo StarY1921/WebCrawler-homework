@@ -6,6 +6,12 @@
     python tools\\make_archive.py --out D:\\存档     # 指定输出目录
     python tools\\make_archive.py --no-extras      # 不带 design/ 与 .screenshots/
     python tools\\make_archive.py --no-git         # 不带 .git 历史（包更小）
+    python tools\\make_archive.py --full           # 完整快照：连 .venv / data / settings.json 一起打
+
+`--full` 是「本机完整快照」：额外带上 `.venv/`（虚拟环境）、`data/`（抓取结果与运行历史）、
+`settings.json`（MySQL 密码 / 代理池 / Webhook）、`.tmp/` 等运行时文件。
+⚠️ 里面有**明文密钥**（`settings.json`、`data/api-token.txt`），只在自己的机器 / 加密盘之间
+转移，别上传公开网盘或发群里；`.venv/` 与本机 Python 路径绑定，换机请按 README 重建。
 
 存档内容 = 仓库里的源码、文档、测试、素材 + 可直接双击的成品 `WebCrawler\\`。
 
@@ -36,6 +42,21 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 NOTE_NAME = "ARCHIVE-README.md"
+
+FULL_BLOCK = """## 0. 这是一份「完整快照」
+
+- 与常规存档的区别：**额外带上** `.venv/`（本机 Python 虚拟环境）、`data/`（抓取结果、
+  运行历史、API 令牌）、`settings.json`（MySQL 密码 / 代理池 / Webhook）、`.tmp/` 等运行时文件；
+- ⚠️ **含明文密钥**：`settings.json` 里的数据库密码与 Webhook、`data/api-token.txt` 里的
+  本地 API 令牌。只在自己机器 / 加密盘之间转移，不要上传公开网盘或发群里；
+- ⚠️ `.venv/` 绑定本机 Python 安装路径，换机后**不要直接用它跑**：按第 3 节重建虚拟环境，
+  依赖清单在 `requirements.txt`；
+- 账号 / 登录态仍由 Windows DPAPI 加密，换机同样解不开。
+"""
+
+SKIP_NOTE = """> 说明：本节是**常规存档**的排除清单；现在这份是完整快照（`--full`），
+> 下面这些文件**全都带上了**，只需注意别把包公开分享。
+"""
 
 SKIP_DIR_NAMES = {
     ".venv",
@@ -95,12 +116,19 @@ def _mb(size: int) -> str:
     return f"{size / (1 << 20):.1f} MB"
 
 
-def collect_files(root: Path, *, include_git: bool, include_extras: bool) -> list[Path]:
-    skip_dirs = set(SKIP_DIR_NAMES)
-    if not include_git:
-        skip_dirs.add(".git")
-    if not include_extras:
-        skip_dirs.update(EXTRAS)
+def collect_files(root: Path, *, include_git: bool, include_extras: bool,
+                  full: bool = False) -> list[Path]:
+    if full:
+        # 完整快照：只跳过纯缓存和打出来的压缩包，其余（含 .venv / data / settings.json）都带上
+        skip_dirs = {".ruff_cache", ".pytest_cache"}
+        include_git = True
+        include_extras = True
+    else:
+        skip_dirs = set(SKIP_DIR_NAMES)
+        if not include_git:
+            skip_dirs.add(".git")
+        if not include_extras:
+            skip_dirs.update(EXTRAS)
     files: list[Path] = []
     for path in root.rglob("*"):
         if path.is_dir():
@@ -108,7 +136,10 @@ def collect_files(root: Path, *, include_git: bool, include_extras: bool) -> lis
         rel = path.relative_to(root)
         if any(part in skip_dirs for part in rel.parts):
             continue
-        if path.name in SKIP_FILE_NAMES or path.suffix.lower() in SKIP_SUFFIXES:
+        if full:
+            if path.suffix.lower() in {".zip", ".7z", ".rar"}:
+                continue
+        elif path.name in SKIP_FILE_NAMES or path.suffix.lower() in SKIP_SUFFIXES:
             continue
         files.append(rel)
     files.sort(key=lambda item: item.as_posix())
@@ -116,7 +147,8 @@ def collect_files(root: Path, *, include_git: bool, include_extras: bool) -> lis
 
 
 def build_note(*, version: str, commit: str, branch: str, stamp: str, count: int,
-               size: int, exe_size: str, exe_hash: str, commit_count: str) -> str:
+               size: int, exe_size: str, exe_hash: str, commit_count: str,
+               full: bool = False) -> str:
     template = """# 存档说明 · 配置化网页爬虫（WebCrawler）
 
 > 这是一份**完整存档**：源码、文档、测试、设计素材，加上可以直接双击运行的成品 `WebCrawler\\`。
@@ -132,6 +164,7 @@ def build_note(*, version: str, commit: str, branch: str, stamp: str, count: int
 | 包内说明 | 本文件（`ARCHIVE-README.md`） |
 | 完整性校验 | 同级文件 `<包名>.sha256.txt`；成品 exe 的 SHA256 见第 7 节 |
 
+@FULL_BLOCK@
 ## 1. 这是什么
 
 用 YAML 描述站点，程序负责抓取、解析、翻页、去重、落盘与定时运行；换网站通常只改配置、不改代码。
@@ -196,6 +229,7 @@ python -m venv .venv
 
 ## 5. 故意没有打进去的东西
 
+@SKIP_NOTE@
 | 没带的内容 | 原因 | 缺了会怎样 |
 |---|---|---|
 | `.venv\\` | 80 MB 且与这台机器的路径 / Python 绑定 | 按第 3 节重建即可，几分钟 |
@@ -345,6 +379,8 @@ python launcher_gui.py
         "@PY@": platform.python_version(),
         "@EXE_SIZE@": exe_size,
         "@EXE_HASH@": exe_hash,
+        "@FULL_BLOCK@": FULL_BLOCK if full else "",
+        "@SKIP_NOTE@": SKIP_NOTE if full else "",
     }
     for token, value in replacements.items():
         template = template.replace(token, value)
@@ -383,6 +419,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, default=None, help="输出目录（默认：项目上一级）")
     parser.add_argument("--no-extras", action="store_true", help="不打包 design/ 与 .screenshots/")
     parser.add_argument("--no-git", action="store_true", help="不打包 .git 历史")
+    parser.add_argument(
+        "--full", action="store_true",
+        help="完整快照：连 .venv / data / settings.json 一起打包（含明文密钥，勿外传）",
+    )
     args = parser.parse_args(argv)
 
     version = _read_version(ROOT)
@@ -390,9 +430,10 @@ def main(argv: list[str] | None = None) -> int:
     stamp = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M")
     day = datetime.now().strftime("%Y%m%d")
     out_dir = (args.out or ROOT.parent).resolve()
-    target = out_dir / f"WebCrawler-{version}-{commit}-{day}.zip"
+    target = out_dir / f"WebCrawler-{version}-{commit}-{day}{'-full' if args.full else ''}.zip"
 
-    files = collect_files(ROOT, include_git=not args.no_git, include_extras=not args.no_extras)
+    files = collect_files(ROOT, include_git=not args.no_git,
+                          include_extras=not args.no_extras, full=args.full)
     total = sum((ROOT / rel).stat().st_size for rel in files)
     exe = ROOT / "WebCrawler" / "WebCrawler.exe"
     exe_size = _mb(exe.stat().st_size) if exe.is_file() else "n/a"
@@ -400,7 +441,7 @@ def main(argv: list[str] | None = None) -> int:
 
     note = build_note(version=version, commit=commit, branch=branch, stamp=stamp,
                       count=len(files), size=total, exe_size=exe_size, exe_hash=exe_hash,
-                      commit_count=_commit_count(ROOT))
+                      commit_count=_commit_count(ROOT), full=args.full)
     write_zip(ROOT, files, note, target)
 
     digest = _sha256(target)
@@ -414,6 +455,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"  文件 {len(files) + 1:,} 个（含说明），解压后 {_mb(total)}，压缩包 {_mb(target.stat().st_size)}")
     print(f"  SHA256 {digest}")
     print(f"  包外副本：{guide.name}、{checksum.name}")
+    if args.full:
+        print("  ⚠️ 完整快照含 settings.json / data/api-token.txt 等明文密钥，不要公开分享")
     return 0
 
 
