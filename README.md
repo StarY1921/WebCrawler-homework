@@ -1377,8 +1377,9 @@ python tools\make_archive.py --no-git         # 不带 .git 历史（小 3.5 MB�
 python tools\make_archive.py --full           # 完整快照：连 .venv\、data\、settings.json 一起打
 ```
 
-- 产物：`WebCrawler-<版本>-<提交>-<日期>.zip`，同级再写一个 `.sha256.txt` 便于转移后校验，
-  以及一份同内容的 `<包名>-说明.md`（不用解压就能看、也能一起发出去）；
+- 产物名一眼能分清：`WebCrawler-<版本>-标准包-<日期>.zip`（给别人的干净包）与
+  `WebCrawler-<版本>-全量包-<日期>.zip`（本机完整快照），解压后目录统一是 `WebCrawler-<版本>\`；
+  同级再写 `.sha256.txt` 便于转移后校验，以及同内容的 `<包名>-说明.md`（不用解压就能看、也能一起发出去）；
 - 包内自带 `ARCHIVE-README.md`（怎么用、目录说明、换电脑要重做哪三件事）和可直接双击的 `WebCrawler\`；
 - 故意不带：`.venv\`、运行数据 `data\`、`settings.json`（含 MySQL 密码 / 代理池 / Webhook / API 令牌）、
   缓存与日志——前两项与机器绑定，后一项不该跟着包走；

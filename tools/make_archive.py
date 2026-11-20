@@ -8,6 +8,10 @@
     python tools\\make_archive.py --no-git         # 不带 .git 历史（包更小）
     python tools\\make_archive.py --full           # 完整快照：连 .venv / data / settings.json 一起打
 
+产物名一眼能分清：`WebCrawler-<版本>-标准包-<日期>.zip`（给别人的干净包）与
+`WebCrawler-<版本>-全量包-<日期>.zip`（本机完整快照）；解压后目录统一是
+`WebCrawler-<版本>/`，说明与校验值都是同名 sidecar。
+
 `--full` 是「本机完整快照」：额外带上 `.venv/`（虚拟环境）、`data/`（抓取结果与运行历史）、
 `settings.json`（MySQL 密码 / 代理池 / Webhook）、`.tmp/` 等运行时文件。
 ⚠️ 里面有**明文密钥**（`settings.json`、`data/api-token.txt`），只在自己的机器 / 加密盘之间
@@ -406,12 +410,12 @@ def _commit_count(root: Path) -> str:
     return f"{text} 个提交" if done.returncode == 0 and text.isdigit() else "若干条提交"
 
 
-def write_zip(root: Path, files: list[Path], note: str, target: Path) -> None:
+def write_zip(root: Path, files: list[Path], note: str, target: Path, prefix: str) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
-        archive.writestr(f"{target.stem}/{NOTE_NAME}", note.encode("utf-8"))
+        archive.writestr(f"{prefix}/{NOTE_NAME}", note.encode("utf-8"))
         for rel in files:
-            archive.write(root / rel, f"{target.stem}/{rel.as_posix()}")
+            archive.write(root / rel, f"{prefix}/{rel.as_posix()}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -430,7 +434,8 @@ def main(argv: list[str] | None = None) -> int:
     stamp = datetime.now().astimezone().strftime("%Y-%m-%d %H:%M")
     day = datetime.now().strftime("%Y%m%d")
     out_dir = (args.out or ROOT.parent).resolve()
-    target = out_dir / f"WebCrawler-{version}-{commit}-{day}{'-full' if args.full else ''}.zip"
+    target = out_dir / f"WebCrawler-{version}-{'全量包' if args.full else '标准包'}-{day}.zip"
+    arcname = f"WebCrawler-{version}"
 
     files = collect_files(ROOT, include_git=not args.no_git,
                           include_extras=not args.no_extras, full=args.full)
@@ -442,7 +447,7 @@ def main(argv: list[str] | None = None) -> int:
     note = build_note(version=version, commit=commit, branch=branch, stamp=stamp,
                       count=len(files), size=total, exe_size=exe_size, exe_hash=exe_hash,
                       commit_count=_commit_count(ROOT), full=args.full)
-    write_zip(ROOT, files, note, target)
+    write_zip(ROOT, files, note, target, arcname)
 
     digest = _sha256(target)
     checksum = target.with_name(target.name + ".sha256.txt")
