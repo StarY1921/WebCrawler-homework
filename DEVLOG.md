@@ -1726,13 +1726,15 @@
 - **目标**：负责人说「那能不能给我一个完整的压缩包，包含全部的」——常规存档按设计排除了
   `.venv` / `data` / `settings.json`，现在需要一份连环境与运行数据都在的整包。
 - **做了什么**：
-  - `tools/make_archive.py` 新增 `--full`：只跳过 `.ruff_cache` / `.pytest_cache` 与压缩包本身，
-    其余（`.venv`、`data`、`settings.json`、`.tmp`、`__pycache__`）全部带上；包名加 `-full` 后缀；
+  - `tools/make_archive.py` 新增 `--full`：跳过 `.ruff_cache` / `.pytest_cache` / `.tmp` /
+    `__pycache__`（可再生缓存）与压缩包本身，其余（`.venv`、`data`、`settings.json`）全部带上；
+    包名加 `-full` 后缀；
   - 完整快照的说明里插入「第 0 节 完整快照」：说明多带了什么、**含明文密钥**、`.venv` 换机不可直接用；
     第 5 节前加一句「本节是常规存档的排除清单，本包全都带上了」；
   - README「存档与转移」补 `--full` 用法与风险提示。
 - **关键决定**：
-  - 仍然排除 `__pycache__` 之外的纯缓存（`.ruff_cache` / `.pytest_cache`）：它们没有信息量；
+  - 仍然排除可再生的缓存（`.ruff_cache` / `.pytest_cache` / `.tmp` / `__pycache__`）：
+    它们没有信息量，`.tmp` 里的体检产物还会让包凭空大 20 MB；
   - 不提供「只带 data 不带 venv」之类的组合开关：常规存档已经覆盖「干净交付」场景，
     `--full` 就按字面意思给全量，避免参数爆炸；
   - 说明里把密钥风险写在最前面，包名带 `-full` 也便于一眼区分，降低误发概率。

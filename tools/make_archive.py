@@ -50,7 +50,9 @@ NOTE_NAME = "ARCHIVE-README.md"
 FULL_BLOCK = """## 0. 这是一份「完整快照」
 
 - 与常规存档的区别：**额外带上** `.venv/`（本机 Python 虚拟环境）、`data/`（抓取结果、
-  运行历史、API 令牌）、`settings.json`（MySQL 密码 / 代理池 / Webhook）、`.tmp/` 等运行时文件；
+  运行历史、API 令牌）、`settings.json`（MySQL 密码 / 代理池 / Webhook）等运行时状态；
+- 可再生的缓存仍然不打：`.tmp/`（体检 / 测试临时产物）、`__pycache__` 与 `*.pyc`、
+  `.ruff_cache`，需要时重新生成即可；
 - ⚠️ **含明文密钥**：`settings.json` 里的数据库密码与 Webhook、`data/api-token.txt` 里的
   本地 API 令牌。只在自己机器 / 加密盘之间转移，不要上传公开网盘或发群里；
 - ⚠️ `.venv/` 绑定本机 Python 安装路径，换机后**不要直接用它跑**：按第 3 节重建虚拟环境，
@@ -123,8 +125,8 @@ def _mb(size: int) -> str:
 def collect_files(root: Path, *, include_git: bool, include_extras: bool,
                   full: bool = False) -> list[Path]:
     if full:
-        # 完整快照：只跳过纯缓存和打出来的压缩包，其余（含 .venv / data / settings.json）都带上
-        skip_dirs = {".ruff_cache", ".pytest_cache"}
+        # 完整快照：只跳过可再生的缓存与打出来的压缩包
+        skip_dirs = {".ruff_cache", ".pytest_cache", ".tmp", "__pycache__"}
         include_git = True
         include_extras = True
     else:
@@ -141,7 +143,7 @@ def collect_files(root: Path, *, include_git: bool, include_extras: bool,
         if any(part in skip_dirs for part in rel.parts):
             continue
         if full:
-            if path.suffix.lower() in {".zip", ".7z", ".rar"}:
+            if path.suffix.lower() in {".zip", ".7z", ".rar", ".pyc", ".pyo"}:
                 continue
         elif path.name in SKIP_FILE_NAMES or path.suffix.lower() in SKIP_SUFFIXES:
             continue
