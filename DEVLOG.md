@@ -17,9 +17,9 @@
 
 ## 1. 当前基线（2026-11-08）
 
-- 版本：`1.38.1`（2026-11-20）：`tools/api_balance.py` 查 DeepSeek API 余额 +
-  体检「API 余额」一项；实验功能与抓取主链路保持 1.38.0。
-- 下一版：`1.38.2`（修复与完善）；不兼容改动才升 `2.0.0`。
+- 版本：`1.38.2`（2026-11-20）：修复英文 Windows / CI 上 stdout 用 cp1252 导致
+  打印中文崩溃的问题；实验功能与抓取主链路保持 1.38.1。
+- 下一版：`1.38.3`（修复与完善）；不兼容改动才升 `2.0.0`。
 - 入口：`launcher_gui.py`（统一入口：默认图形界面，`--cli` 命令行）；成品在 `WebCrawler/`。
 - 内核：`crawler/config.py` → `fetcher.py` → `parser.py` → `spider.py` → `pipeline.py` / `storage.py` / `storage_mysql.py`；界面在 `crawler/ui/`，只调用内核 API。
 - B 站：`crawler/bilibili.py` 负责匿名 buvid 获取与风控识别，`Fetcher` 在首次请求
@@ -1755,6 +1755,32 @@
   - zip 内目录保持 ASCII，避免个别解压工具把中文目录名弄乱。
 - **验证**：两个包重新生成后用 `testzip`、说明一致性、SHA256、解压后 `WebCrawler.exe --cli --version`
   全部复核；常规包 779 项 / 42.5 MB、全量包 5,888 项 / 77.4 MB。
+
+### 2026-11-20 · CI 编码失败：cp1252 打印中文崩（1.38.2）
+
+- **目标**：负责人贴了 GitHub Actions 截图：`test (3.12)` 红，`Unit tests` 36 秒，
+  `UnicodeEncodeError: 'charmap' codec can't encode characters …`，`FAILED (errors=2)`。
+- **定位**：Actions 的 windows runner 是英文系统，stdout 被重定向成管道时默认编码是 cp1252；
+  本地控制台是 cp936，能编中文，所以一直没暴露。用 `PYTHONIOENCODING=cp1252` 本地复现，
+  两个用例稳定复现：`test_config_check.test_cli_exit_codes_and_json`（`check-config` 打印中文）
+  与 `test_login_takeover.test_takeover_helper_passes_events`（接管提示打印中文）。
+- **做了什么**：
+  - `crawler/cli.py` 新增 `_force_utf8_streams()`，`main()` 一开始把 stdout / stderr
+    `reconfigure(encoding="utf-8", errors="replace")`；真实控制台本来就是 UTF-8（PEP 528），
+    受影响的主要是管道 / 日志 / CI；
+  - `tests/test_cli_encoding.py`：把 stdout 换成严格 cp1252 流，跑 `check-config` 断言不崩、
+    输出仍含中文；
+  - `.github/workflows/ci.yml` 加 `PYTHONUTF8=1` / `PYTHONIOENCODING=utf-8`（双保险，
+    也让 CI 日志本身是 UTF-8）。
+- **关键决定**：
+  - 在 CLI 入口统一处理，而不是给每处 `print` 加编码参数：打印点太多，入口一层足够；
+  - `errors="replace"`：极端环境下宁可输出 `?` 也不要整条命令崩掉；
+  - CI 仍保留环境变量：即使以后哪段代码绕开 CLI 入口，也能按 UTF-8 跑。
+- **验证**：`PYTHONIOENCODING=cp1252` 复现——修复前 `FAILED (errors=2)`，修复后
+  `Ran 672 tests … OK`；正常环境 672 通过、ruff 全绿；打包版 `--version` 1.38.2、`--smoke` 0；
+  体检 45 项（43 通过 / 2 跳过）。
+- **未决 / 下次入口**：CI 是否转绿要在 Actions 页看；`release.yml` 只打包不跑测试，
+  若想把「打包前先测」也加上，可以在 release job 里复用 ci 的步骤。
 
 ### 条目模板
 

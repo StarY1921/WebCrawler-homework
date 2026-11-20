@@ -516,7 +516,26 @@ def build_parser() -> argparse.ArgumentParser:
 # 主流程
 # ---------------------------------------------------------------------------
 
+def _force_utf8_streams() -> None:
+    """把被重定向的 stdout / stderr 切到 UTF-8。
+
+    Windows 下管道 / 重定向时的默认编码是系统代码页（英文系统是 cp1252），
+    打印中文或 emoji 会抛 UnicodeEncodeError（GitHub Actions 的 windows runner
+    就是这样挂的）。真实控制台在 Python 3.6+ 本来就是 UTF-8（PEP 528），
+    所以这里主要影响管道、日志与重定向到文件的场景。
+    """
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if not callable(reconfigure):
+            continue
+        try:
+            reconfigure(encoding="utf-8", errors="replace")
+        except (ValueError, OSError):
+            continue
+
+
 def main(argv: Optional[list[str]] = None) -> int:
+    _force_utf8_streams()
     args = build_parser().parse_args(argv)
     verbose = bool(getattr(args, "verbose", False))
     logging.basicConfig(

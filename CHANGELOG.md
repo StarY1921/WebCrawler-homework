@@ -11,6 +11,27 @@
 供上下文压缩或换会话时接手；本文件只保留对使用者可见的结果。
 版本号按 SemVer 2.0.0：不兼容改动进 MAJOR，新能力进 MINOR，修复进 PATCH。
 
+## [1.38.2] - 2026-11-20
+
+> 修复 GitHub Actions 上的 2 个测试失败：英文 Windows 被重定向的 stdout 是 cp1252，
+> 打印中文 / emoji 会抛 `UnicodeEncodeError`。本地控制台是 cp936，所以一直没暴露。
+
+### 修复
+
+- CLI 启动时把被重定向的 stdout / stderr 切到 UTF-8（`errors="replace"`）：
+  管道、日志、CI 里打印中文不再崩；真实控制台在 Python 3.6+ 本来就是 UTF-8，不受影响。
+- CI 工作流加 `PYTHONUTF8: "1"` 与 `PYTHONIOENCODING: "utf-8"`，
+  让测试、子进程与日志都按 UTF-8 跑。
+- 新增回归测试：把 stdout 换成严格的 cp1252 流后，`check-config` 仍能正常输出中文。
+
+### 验证
+
+- 672 个离线测试通过（新增 1 个编码回归用例）。
+- 用 `PYTHONIOENCODING=cp1252` 复现原 CI 场景：修复前 `FAILED (errors=2)`，
+  修复后 `Ran 672 tests … OK`。
+- ruff 全绿；打包版 `--cli --version` 输出 `1.38.2`，`--smoke` 退出码 0。
+- 系统体检 45 项：43 项通过、2 个外网预设因本地 DNS 跳过。
+
 ## [1.38.1] - 2026-11-20
 
 > 补丁版：加一个查 API 余额的小工具，并把余额挂进系统体检，顺手把 1.38.0 的实验功能
