@@ -11,6 +11,32 @@
 供上下文压缩或换会话时接手；本文件只保留对使用者可见的结果。
 版本号按 SemVer 2.0.0：不兼容改动进 MAJOR，新能力进 MINOR，修复进 PATCH。
 
+## [1.38.4] - 2026-11-20
+
+> 修复 Release 构建在 CI 上继续失败：`build_exe.ps1` 引用的 `assets/theme/app.ico` 与
+> `splash.png` 是本地生成、被 `.gitignore` 排除的，CI 检出后这两个文件不存在，
+> PyInstaller 直接返回非 0，脚本随即 `throw "打包失败"`。
+
+### 修复
+
+- `build_exe.ps1`：图标缺失时退回仓库内的 `assets/app.ico`，启动画面缺失时跳过 `--splash`，
+  不再因为本地素材缺失而整个打包失败（构建日志会写明用了哪个回退）。
+- `launcher_gui.py` / `ui/app.py`：关闭启动画面前先检查 `_PYI_SPLASH_IPC`；没有启动图的构建
+  不再往 stderr 打 `pyi_splash` 的报错，命令行输出保持干净。
+
+### 验证
+
+- 模拟 CI（临时移走两个主题素材）重新打包：构建成功，日志打出回退提示，产物
+  `--cli --version` / `--smoke` 正常且 stderr 干净；
+- 恢复素材后再打一次，本地产物仍使用主题图标与启动画面；
+- 673 个离线测试通过、ruff 全绿；打包版 `--cli --version` 输出 `1.38.4`；
+- 系统体检 45 项：43 项通过、2 个外网预设 DNS 跳过。
+
+### 说明
+
+- CI 构建的 exe 使用回退图标、且没有启动画面（主题素材不进仓库）；
+  本地 `build_exe.ps1` 打出来的仍是完整主题版本。
+
 ## [1.38.3] - 2026-11-20
 
 > 修复 Release 工作流打包失败：`build_exe.ps1` 原本是 UTF-8 无 BOM，英文 Windows 上的

@@ -17,9 +17,9 @@
 
 ## 1. 当前基线（2026-11-08）
 
-- 版本：`1.38.3`（2026-11-20）：修复 Release 构建脚本在英文 Windows 上解析失败
-  （`.ps1` 缺 UTF-8 BOM）；产品代码与实验功能保持 1.38.2。
-- 下一版：`1.38.4`（修复与完善）；不兼容改动才升 `2.0.0`。
+- 版本：`1.38.4`（2026-11-20）：修复 CI 打包因缺少本地主题素材而失败（图标回退 + 跳过启动图）；
+  产品功能保持 1.38.2 / 1.38.3。
+- 下一版：`1.38.5`（修复与完善）；不兼容改动才升 `2.0.0`。
 - 入口：`launcher_gui.py`（统一入口：默认图形界面，`--cli` 命令行）；成品在 `WebCrawler/`。
 - 内核：`crawler/config.py` → `fetcher.py` → `parser.py` → `spider.py` → `pipeline.py` / `storage.py` / `storage_mysql.py`；界面在 `crawler/ui/`，只调用内核 API。
 - B 站：`crawler/bilibili.py` 负责匿名 buvid 获取与风控识别，`Fetcher` 在首次请求
@@ -1808,6 +1808,30 @@
   `--smoke` 0；体检 45 项（43 通过 / 2 跳过）。
 - **未决 / 下次入口**：`v1.38.2` 的 Release 仍然会失败（tag 里脚本无 BOM），以 `v1.38.3` 为准；
   若以后加 `installer.iss` 之类带中文的 Inno 脚本，也要确认编码（ISCC 建议 UTF-8 with BOM）。
+
+### 2026-11-20 · Release 构建失败：主题素材被 gitignore（1.38.4）
+
+- **目标**：负责人贴了新截图：BOM 修好之后 `Build WebCrawler.exe` 28 秒又失败，
+  这次是脚本自己 `throw "打包失败"`（第 90 行），说明 PyInstaller 返回了非 0。
+- **定位**：`build_exe.ps1` 传了 `--icon "assets\theme\app.ico"` 与
+  `--splash "assets\theme\splash.png"`，而 `assets/theme/*.ico`、`*.png` 在 `.gitignore` 里
+  （由 `design/source` 本地生成），CI 检出后这两个文件根本不存在 → PyInstaller 直接报错退出。
+  本地一直有这两个文件，所以没暴露。
+- **做了什么**：
+  - `build_exe.ps1` 改成参数数组拼装：图标优先主题图标、缺失时退回仓库内的 `assets/app.ico`、
+    再没有就跳过 `--icon`；启动画面缺失就跳过 `--splash` 并打印提示；
+  - `launcher_gui.py` / `ui/app.py` 关闭启动画面前先看 `_PYI_SPLASH_IPC`，
+    没有启动图的构建不再让 `pyi_splash` 往 stderr 打一段 traceback。
+- **关键决定**：
+  - 不把主题素材提交进仓库：它们由设计稿生成、且带第三方商标元素，保持本地专用；
+  - 不做「CI 现场生成素材」：生成脚本依赖 `design/source`（同样被忽略），CI 上也没有输入；
+  - 构建脚本做优雅降级而不是硬失败：CI 拿到的 exe 图标回退、无启动图，但功能完整；
+  - launcher 的环境变量守卫：`pyi_splash` 是在 import 阶段访问 `_PYI_SPLASH_IPC` 的，
+    只包 try/except 挡不住它自己打的报错。
+- **验证**：临时移走两个主题素材模拟 CI → 打包成功、日志提示「改用 assets\app.ico」「跳过 --splash」、
+  产物版本/冒烟正常且 stderr 干净；恢复素材重新打包后主题完整；673 测试、ruff、体检 45 项通过。
+- **未决 / 下次入口**：CI 构建的 Release exe 没有启动画面与主题图标，属预期；
+  若以后要发布带主题的正式包，得把生成好的素材加密/私有存放，或在 release 里从密文还原。
 
 ### 条目模板
 

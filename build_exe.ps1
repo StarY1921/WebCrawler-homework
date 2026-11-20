@@ -76,17 +76,37 @@ foreach ($item in @("settings.json", "data")) {
 Remove-Item -Recurse -Force build, $outDir -ErrorAction SilentlyContinue
 
 Write-Host "打包统一入口（图形 + --cli 命令行）..."
-& $python -m PyInstaller `
-    --noconfirm --clean --onefile --console --hide-console hide-early `
-    --name WebCrawler `
-    --distpath $outDir `
-    --icon "assets\theme\app.ico" `
-    --version-file "version_gui.txt" `
-    --splash "assets\theme\splash.png" `
-    --add-data "config;config" `
-    --add-data "examples;examples" `
-    --add-data "assets;assets" `
-    launcher_gui.py
+
+# 主题素材（图标 / 启动画面）由 design/source 在本地生成，不进仓库；
+# CI 或别人的机器上没有，就退回仓库内的图标、跳过启动画面，别让打包直接失败。
+$iconPath = "assets\theme\app.ico"
+if (-not (Test-Path $iconPath) -and (Test-Path "assets\app.ico")) {
+    $iconPath = "assets\app.ico"
+    Write-Host "  未找到主题图标，改用 assets\app.ico"
+}
+$splashPath = "assets\theme\splash.png"
+
+$pyInstallerArgs = @(
+    "--noconfirm", "--clean", "--onefile", "--console", "--hide-console", "hide-early",
+    "--name", "WebCrawler",
+    "--distpath", $outDir,
+    "--version-file", "version_gui.txt",
+    "--add-data", "config;config",
+    "--add-data", "examples;examples",
+    "--add-data", "assets;assets",
+    "launcher_gui.py"
+)
+if (Test-Path $iconPath) {
+    $pyInstallerArgs = @("--icon", $iconPath) + $pyInstallerArgs
+} else {
+    Write-Host "  未找到任何图标，跳过 --icon"
+}
+if (Test-Path $splashPath) {
+    $pyInstallerArgs = @("--splash", $splashPath) + $pyInstallerArgs
+} else {
+    Write-Host "  未找到启动画面，跳过 --splash（界面仍可正常启动）"
+}
+& $python -m PyInstaller @pyInstallerArgs
 if ($LASTEXITCODE -ne 0) { throw "打包失败" }
 
 # 把可编辑的配置、图标和说明放到 exe 旁边

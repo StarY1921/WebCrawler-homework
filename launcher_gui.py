@@ -45,7 +45,14 @@ def _show_console() -> None:
 
 
 def _close_splash() -> None:
-    """命令行模式不需要启动图，尽早关掉。"""
+    """命令行模式不需要启动图，尽早关掉。
+
+    没打包启动图时（例如 CI 上没有主题素材、构建时跳过了 --splash），
+    ``pyi_splash`` 会在 import 阶段往 stderr 打一段报错；先看环境变量再导入，
+    避免命令行输出被噪音污染。
+    """
+    if not os.environ.get("_PYI_SPLASH_IPC"):
+        return
     try:
         import pyi_splash  # type: ignore
 

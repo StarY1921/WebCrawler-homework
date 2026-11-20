@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import queue
 import sys
 import threading
@@ -3284,7 +3285,13 @@ class CrawlerApp(
 
 
 def _close_splash() -> None:
-    """PyInstaller 单文件启动画面：主窗口就绪后关掉。"""
+    """PyInstaller 单文件启动画面：主窗口就绪后关掉。
+
+    构建时如果没带启动图（CI 上没有主题素材会跳过 ``--splash``），
+    ``pyi_splash`` 在 import 阶段会往 stderr 打报错；先看环境变量再导入。
+    """
+    if not os.environ.get("_PYI_SPLASH_IPC"):
+        return
     try:
         import pyi_splash  # type: ignore
 
