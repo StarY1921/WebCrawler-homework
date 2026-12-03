@@ -8,11 +8,14 @@
 from __future__ import annotations
 
 import re
+import shutil
+import tempfile
 import zipfile
+from contextlib import closing
 from pathlib import Path
 from typing import Any, Iterable, List, Sequence, Tuple
 from xml.etree import ElementTree
-from xml.sax.saxutils import escape
+from xml.sax.saxutils import escape, quoteattr
 
 # XML 1.0 不允许的控制字符（抓取内容里偶尔会有）
 _BAD_XML = re.compile(r"[\x00-\x08\x0B\x0C\x0E-\x1F]")
@@ -117,48 +120,47 @@ def _sheet_name(name: str) -> str:
     return cleaned[:31]
 
 
-def write_workbook(
-    path: str | Path,
-    columns: Sequence[str],
-    rows: Iterable[Sequence[Any]],
-    *,
-    sheet_name: str = "Sheet1",
-) -> int:
-    """把二维数据写成 xlsx；返回数据行数（不含表头）。"""
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    columns = [str(name) for name in columns]
-    total_rows = 0
-    widths = [max(8, min(60, _display_width(name) + 2)) for name in columns]
+class XlsxWriter:
+    """逐行暂存工作表，保存时把最终列宽和筛选范围写在行数据之前。"""
 
-    # 列宽需要先扫一遍；数据量按抓取结果量级，内存里只多一份宽度
-    materialized = []
-    for row in rows:
-        values = list(row)
-        materialized.append(values)
-        total_rows += 1
-        for index, value in enumerate(values):
-            if index < len(widths):
-                widths[index] = max(
-                    widths[index], min(60, _display_width(value) + 2)
-                )
+    def __init__(self, path: str | Path, columns: Sequence[str], sheet_name: str) -> None:
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.sheet_name = _sheet_name(sheet_name)
+        self.columns = [str(name) for name in columns]
+        self._letters = [_column_name(i) for i in range(len(self.columns))]
+        self._widths = [max(8, min(60, _display_width(name) + 2)) for name in self.columns]
+        self.count = 0
+        # 小表留在内存，大表自动转为磁盘临时文件。
+        self._rows = tempfile.SpooledTemporaryFile(max_size=256 * 1024, dir=self.path.parent)
 
-    sheet_views = (
-        '<sheetViews><sheetView tabSelected="1" workbookViewId="0">'
-        '<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>'
-        "</sheetView></sheetViews>"
-    )
-    cols = "<cols>" + "".join(
-        f'<col min="{index + 1}" max="{index + 1}" width="{width}" customWidth="1"/>'
-        for index, width in enumerate(widths)
-    ) + "</cols>"
-    last_col = _column_name(max(0, len(columns) - 1))
-    dimension = f"A1:{last_col}{max(1, total_rows + 1)}"
-    auto_filter = (
-        f'<autoFilter ref="{dimension}"/>' if columns and total_rows else ""
-    )
+    def append(self, values: Iterable[Any]) -> None:
+        row_number = self.count + 2
+        cells = []
+        for index, (letter, value) in enumerate(zip(self._letters, values)):
+            if self._widths[index] < 60:
+                width = min(60, _display_width(value) + 2)
+                self._widths[index] = max(self._widths[index], width)
+            cells.append(_cell_xml(f"{letter}{row_number}", value))
+        self._rows.write(f'<row r="{row_number}">{"".join(cells)}</row>'.encode("utf-8"))
+        self.count += 1
 
-    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+    def save(self) -> int:
+        # 与目标放在同一目录，ZIP 完整关闭后才替换旧工作簿。
+        staging = tempfile.NamedTemporaryFile(dir=self.path.parent, suffix=".tmp", delete=False)
+        staged_path = Path(staging.name)
+        try:
+            with staging, zipfile.ZipFile(staging, "w", zipfile.ZIP_DEFLATED) as archive:
+                self._write_archive(archive)
+            staged_path.replace(self.path)
+        finally:
+            staged_path.unlink(missing_ok=True)
+        return self.count
+
+    def close(self) -> None:
+        self._rows.close()
+
+    def _write_archive(self, archive: zipfile.ZipFile) -> None:
         archive.writestr("[Content_Types].xml", _CONTENT_TYPES)
         archive.writestr("_rels/.rels", _ROOT_RELS)
         archive.writestr("xl/_rels/workbook.xml.rels", _WORKBOOK_RELS)
@@ -167,38 +169,53 @@ def write_workbook(
             '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
             '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
             'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
-            f'<sheets><sheet name="{escape(_sheet_name(sheet_name))}" sheetId="1" r:id="rId1"/></sheets>'
+            f'<sheets><sheet name={quoteattr(self.sheet_name)} sheetId="1" r:id="rId1"/></sheets>'
             "</workbook>",
         )
         archive.writestr("xl/styles.xml", _STYLES)
 
-        with archive.open("xl/worksheets/sheet1.xml", "w") as sheet:
-            sheet.write(
-                (
-                    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-                    '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
-                    f"<dimension ref=\"{dimension}\"/>"
-                    f"{sheet_views}{cols}"
-                    '<sheetData>'
-                ).encode("utf-8")
-            )
-            header_cells = "".join(
-                _cell_xml(f"{_column_name(index)}1", name, style=1)
-                for index, name in enumerate(columns)
-            )
-            sheet.write(f'<row r="1">{header_cells}</row>'.encode("utf-8"))
-            for row_index, values in enumerate(materialized, start=2):
-                cells = "".join(
-                    _cell_xml(
-                        f"{_column_name(index)}{row_index}",
-                        value if index < len(columns) else "",
-                    )
-                    for index, value in enumerate(values[: len(columns)])
-                )
-                sheet.write(f'<row r="{row_index}">{cells}</row>'.encode("utf-8"))
-            sheet.write(b"</sheetData>" + auto_filter.encode("utf-8") + b"</worksheet>")
+        last_col = self._letters[-1] if self._letters else "A"
+        dimension = f"A1:{last_col}{self.count + 1}"
+        cols = "".join(
+            f'<col min="{i}" max="{i}" width="{width}" customWidth="1"/>'
+            for i, width in enumerate(self._widths, start=1)
+        )
+        header_cells = "".join(
+            _cell_xml(f"{letter}1", name, style=1)
+            for letter, name in zip(self._letters, self.columns)
+        )
+        prefix = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+            f'<dimension ref="{dimension}"/>'
+            '<sheetViews><sheetView tabSelected="1" workbookViewId="0">'
+            '<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>'
+            f'</sheetView></sheetViews><cols>{cols}</cols><sheetData><row r="1">{header_cells}</row>'
+        ).encode("utf-8")
+        auto_filter = f'<autoFilter ref="{dimension}"/>' if self.columns and self.count else ""
+        suffix = f"</sheetData>{auto_filter}</worksheet>".encode("utf-8")
+        member = zipfile.ZipInfo("xl/worksheets/sheet1.xml")
+        member.compress_type = archive.compression
+        member.file_size = len(prefix) + self._rows.tell() + len(suffix)
+        with archive.open(member, "w") as sheet:
+            sheet.write(prefix)
+            self._rows.seek(0)
+            shutil.copyfileobj(self._rows, sheet, length=64 * 1024)
+            sheet.write(suffix)
 
-    return total_rows
+
+def write_workbook(
+    path: str | Path,
+    columns: Sequence[str],
+    rows: Iterable[Sequence[Any]],
+    *,
+    sheet_name: str = "Sheet1",
+) -> int:
+    """把二维数据写成 xlsx；返回数据行数（不含表头）。"""
+    with closing(XlsxWriter(path, columns, sheet_name)) as writer:
+        for row in rows:
+            writer.append(row)
+        return writer.save()
 
 
 def read_workbook(path: str | Path) -> Tuple[List[str], List[List[Any]]]:

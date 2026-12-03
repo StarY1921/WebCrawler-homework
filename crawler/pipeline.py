@@ -21,7 +21,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 from .quality import QualityTracker, write_report
 from .storage import SqliteStore
-from .xlsx import write_workbook
+from .xlsx import XlsxWriter
 
 # CSV 里列表值的分隔符：选一个正文中极少出现的符号
 LIST_SEPARATOR = " | "
@@ -93,8 +93,7 @@ class Pipeline:
         self._csv_file = None
         self._csv_writer = None
         self._jsonl_file = None
-        self._xlsx_path: Optional[Path] = None
-        self._xlsx_rows: List[List[Any]] = []
+        self._xlsx: Optional[XlsxWriter] = None
         self._store: Optional[SqliteStore] = None
         self._mysql: Optional[Any] = None
         self._mysql_target: Optional[str] = None
@@ -119,11 +118,6 @@ class Pipeline:
             if "jsonl" in self.formats:
                 jsonl_path = self._path_for("jsonl")
                 self._jsonl_file = jsonl_path.open("w", encoding="utf-8")
-
-            if "xlsx" in self.formats:
-                self._xlsx_path = self._path_for("xlsx")
-                self._xlsx_rows = []
-                self.logger.info("Excel 输出：%s", self._xlsx_path)
 
             if "sqlite" in self.formats:
                 self._store = SqliteStore(
@@ -155,6 +149,10 @@ class Pipeline:
                 )
                 self._mysql_target = self._mysql.describe()
                 self.logger.info("MySQL 输出：%s", self._mysql_target)
+
+            if "xlsx" in self.formats:
+                self._xlsx = XlsxWriter(self._path_for("xlsx"), self.field_names, self.site_key or "Sheet1")
+                self.logger.info("Excel 输出：%s", self._xlsx.path)
         except Exception:
             # 某个格式打开失败时，把已经打开的句柄关掉，避免文件被占用
             self.close()
@@ -178,16 +176,22 @@ class Pipeline:
                     return False
                 self._seen.add(key)
 
-        if self._csv_writer is not None:
-            self._csv_writer.writerow(self._row(item))
-            self._csv_file.flush()
+        if self._csv_writer is not None or self._xlsx is not None:
+            row = self._row(item)
+            if self._csv_writer is not None:
+                self._csv_writer.writerow(row)
+                self._csv_file.flush()
+            if self._xlsx is not None:
+                try:
+                    self._xlsx.append(row.values())
+                except Exception as exc:  # 单个格式失败时，其他输出继续收集
+                    self.logger.warning("Excel 写入失败：%s（%s）", self._xlsx.path, exc)
+                    self._xlsx.close()
+                    self._xlsx = None
 
         if self._jsonl_file is not None:
             self._jsonl_file.write(json.dumps(item, ensure_ascii=False, default=str) + "\n")
             self._jsonl_file.flush()
-
-        if self._xlsx_path is not None:
-            self._xlsx_rows.append(list(self._row(item).values()))
 
         self.quality.observe(item)
         self.count += 1
@@ -223,19 +227,14 @@ class Pipeline:
             if handle is not None and not handle.closed:
                 handle.close()
 
-        if self._xlsx_path is not None:
+        if self._xlsx is not None:
             try:
-                write_workbook(
-                    self._xlsx_path,
-                    self.field_names,
-                    self._xlsx_rows,
-                    sheet_name=self.site_key or "Sheet1",
-                )
+                self._xlsx.save()
             except Exception as exc:  # noqa: BLE001 - Excel 写失败不应掩盖抓取结果
-                self.logger.warning("Excel 写入失败：%s（%s）", self._xlsx_path, exc)
+                self.logger.warning("Excel 写入失败：%s（%s）", self._xlsx.path, exc)
             finally:
-                self._xlsx_path = None
-                self._xlsx_rows = []
+                self._xlsx.close()
+                self._xlsx = None
 
         if self._store is not None:
             # 记住累计条数，close 之后 CLI 还能打印；读失败不影响关闭

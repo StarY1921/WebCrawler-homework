@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import gc
 import tempfile
 import unittest
+import weakref
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 from xml.etree import ElementTree
 
 from crawler.pipeline import Pipeline, expand_formats
@@ -71,8 +74,71 @@ class XlsxWriterTest(unittest.TestCase):
             rows = sheet_rows(path)
             self.assertEqual(rows, [["a", "b"]])
 
+    def test_failed_archive_write_keeps_previous_workbook(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "results.xlsx"
+            write_workbook(path, ["title"], [["previous"]])
+            previous = path.read_bytes()
+            with patch.object(zipfile.ZipFile, "writestr", side_effect=OSError("disk full")):
+                with self.assertRaises(OSError):
+                    write_workbook(path, ["title"], [["replacement"]])
+            self.assertEqual(path.read_bytes(), previous)
+            self.assertEqual(list(path.parent.iterdir()), [path])
+
+    def test_single_pass_rows_keep_dimensions_widths_and_cell_types(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "mixed.xlsx"
+            rows = iter([["短", True, 1], [], ["汉" * 40, False, 2.5, "extra"]])
+            name = '产品 "A"'
+            self.assertEqual(write_workbook(path, ["text", "flag", "num"], rows, sheet_name=name), 3)
+            with zipfile.ZipFile(path) as archive:
+                sheet = ElementTree.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+                workbook = ElementTree.fromstring(archive.read("xl/workbook.xml"))
+            self.assertEqual(workbook.find("m:sheets/m:sheet", NS).get("name"), name)
+            self.assertEqual(sheet.find("m:dimension", NS).get("ref"), "A1:C4")
+            self.assertEqual(sheet.find("m:autoFilter", NS).get("ref"), "A1:C4")
+            self.assertEqual(sheet.find("m:cols/m:col", NS).get("width"), "60")
+            self.assertEqual(sheet.find('.//m:c[@r="B4"]', NS).get("t"), "b")
+            self.assertEqual(sheet_rows(path)[1:], [["短", "1", "1"], [], ["汉" * 40, "0", "2.5"]])
+
 
 class PipelineXlsxTest(unittest.TestCase):
+    def test_pipeline_releases_cell_values_during_capture(self):
+        class Text(str):
+            pass
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with Pipeline(Path(tmp) / "demo", ["xlsx"], ["body"]) as pipeline:
+                body = Text("已保存的正文")
+                reference = weakref.ref(body)
+                pipeline.add({"body": body})
+                del body
+                gc.collect()
+                self.assertIsNone(reference())
+            self.assertEqual(sheet_rows(Path(tmp) / "demo.xlsx")[1], ["已保存的正文"])
+
+    def test_initialization_failure_preserves_existing_workbook(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "demo.xlsx"
+            write_workbook(path, ["title"], [["previous"]])
+            with self.assertRaisesRegex(ValueError, "MySQL"):
+                Pipeline(path, ["xlsx", "mysql"], ["title"])
+            self.assertEqual(sheet_rows(path), [["title"], ["previous"]])
+            self.assertEqual(list(path.parent.iterdir()), [path])
+
+    def test_spool_failure_preserves_workbook_and_continues_jsonl(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "demo.xlsx"
+            write_workbook(path, ["title"], [["previous"]])
+            with Pipeline(path, ["xlsx", "jsonl"], ["title"]) as pipeline:
+                with patch("crawler.pipeline.XlsxWriter.append", side_effect=OSError("disk full")):
+                    with self.assertLogs("crawler.pipeline", "WARNING"):
+                        pipeline.add({"title": "A"})
+                pipeline.add({"title": "B"})
+            self.assertEqual(sheet_rows(path), [["title"], ["previous"]])
+            lines = path.with_suffix(".jsonl").read_text(encoding="utf-8").splitlines()
+            self.assertEqual(lines, ['{"title": "A"}', '{"title": "B"}'])
+
     def test_pipeline_writes_xlsx(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp) / "data" / "demo"
