@@ -39,6 +39,9 @@ from .theme import (
     OK,
     TEXT,
     WARN,
+    DIALOG_X,
+    DIALOG_Y,
+    style_window,
 )
 from .widgets import (
     card,
@@ -73,8 +76,9 @@ class AccountDialog(tk.Toplevel):
         self.minsize(780, 520)
         self.transient(master.winfo_toplevel())
         self.grab_set()
+        style_window(self)
 
-        outer = tk.Frame(self, bg=BG, padx=16, pady=14)
+        outer = tk.Frame(self, bg=BG, padx=DIALOG_X, pady=DIALOG_Y)
         outer.pack(fill="both", expand=True)
         wrap = card(outer)
         wrap.pack(fill="both", expand=True)
@@ -258,7 +262,7 @@ class AccountDialog(tk.Toplevel):
                 username=username,
                 password=password,
                 note=self._note_var.get().strip(),
-                url=self._site.start_urls[0],
+                url=self._site.entry_url,
                 cookie_text=cookie_text,
                 make_primary=not bool(self._tree.get_children()),
             )

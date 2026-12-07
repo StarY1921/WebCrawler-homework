@@ -27,19 +27,23 @@ from .theme import (
     BORDER_STRONG,
     CARD,
     CARD_2,
+    CARD_HOVER,
     DIVIDER,
     ERROR,
     FAINT,
-    FAMILY,
     FLAT_UI,
     FONT_DATA,
     FONT,
     FONT_BOLD,
+    FONT_BRAND,
+    FONT_CAPTION,
     FONT_CODE,
+    FONT_KICKER,
     FONT_SECTION,
     FONT_SMALL,
+    tracked,
+    PRESS_BG,
     HEADER,
-    HEADER_HATCH,
     HEADER_SUB,
     LIGHT_BG,
     LIGHT_INK,
@@ -164,10 +168,11 @@ def card(parent: tk.Misc, *, interactive: bool = False) -> tk.Frame:
         frame.play_in = lambda: None  # type: ignore[attr-defined]
 
         def reveal() -> None:
-            paint(ACCENT)
-            frame.after(260, lambda: paint(BORDER))
+            paint(BORDER_STRONG)
+            frame.after(280, lambda: paint(BORDER))
 
         frame.reveal = reveal  # type: ignore[attr-defined]
+        frame.set_border = paint  # type: ignore[attr-defined]
         if interactive:
             bind_hover(
                 frame,
@@ -311,7 +316,7 @@ def _bind_card_press(
 
 
 def section_label(parent: tk.Misc, text: str, code: str = "") -> tk.Frame:
-    """小节标题：灰色定位竖线 + 粗体标题 + 窄体标识。
+    """小节标题：定位竖线 + 中文标题 + 加了字距的拉丁标识。
 
     竖线只用于对齐视线，不承担「这里很重要」的语义；
     章节标识去掉了旧的 ``//`` 前缀，减少无意义的装饰字符。
@@ -320,15 +325,15 @@ def section_label(parent: tk.Misc, text: str, code: str = "") -> tk.Frame:
     box = tk.Frame(parent, bg=bg)
     tk.Frame(
         box,
-        bg=ACCENT if FLAT_UI else BORDER_STRONG,
-        width=3 if FLAT_UI else 2,
-        height=14 if FLAT_UI else 12,
-    ).pack(side="left", padx=(0, 8))
+        bg=DIVIDER if FLAT_UI else BORDER_STRONG,
+        width=1,
+        height=16 if FLAT_UI else 12,
+    ).pack(side="left", padx=(0, 10), pady=(2, 0))
     tk.Label(box, text=text, font=FONT_SECTION, fg=TEXT, bg=bg).pack(side="left")
     if code:
-        tk.Label(box, text=code, font=FONT_CODE, fg=FAINT, bg=bg).pack(
-            side="left", padx=(8, 0), pady=(2, 0)
-        )
+        tk.Label(
+            box, text=tracked(code), font=FONT_KICKER, fg=FAINT, bg=bg,
+        ).pack(side="left", padx=(10, 0), pady=(4, 0))
     return box
 
 
@@ -361,7 +366,7 @@ class FxButton(tk.Canvas):
         },
         "soft": {
             "fill": CARD_2, "fg": MUTED, "hover_fg": TEXT,
-            "hover_fill": "#262821", "border": BORDER, "hover_border": BORDER_STRONG,
+            "hover_fill": CARD_HOVER, "border": BORDER, "hover_border": BORDER_STRONG,
             "padx": 14, "pady": 6, "font": FONT_SMALL,
         },
         "ink": {
@@ -445,6 +450,12 @@ class FxButton(tk.Canvas):
         self._btn_w = self._font.measure(self._text) + self._style["padx"] * 2
         self._btn_h = self._font.metrics("linespace") + self._style["pady"] * 2 + 2
         super().configure(width=self._btn_w, height=self._btn_h)
+
+    def _corner_radius(self) -> int:
+        """主/次按钮走胶囊，链接与文字按钮保持轻微圆角。"""
+        if self._variant in ("primary", "secondary", "soft"):
+            return max(RADIUS, self._btn_h // 2)
+        return RADIUS
 
     # ----- 交互 -----
 
@@ -547,6 +558,7 @@ class FxButton(tk.Canvas):
             return
         style = self._style
         w, h = self._btn_w, self._btn_h
+        radius = self._corner_radius()
         self.delete("all")
 
         hover = self._btn_hover if self._enabled else 0.0
@@ -568,15 +580,23 @@ class FxButton(tk.Canvas):
                 elif self._variant in ("secondary", "soft"):
                     # 次级按钮禁用时退回卡片底色，不再像可点击的实体按钮
                     fill_color = CARD
+            radius = self._corner_radius()
             rounded_rect(
                 self,
                 inset, inset + press_dy, w - inset, h - inset + press_dy,
-                RADIUS, fill=fill_color, outline="",
+                radius, fill=fill_color, outline="",
             )
+            if self._variant == "primary" and not disabled:
+                # 顶部一条极淡的高光，保持胶囊的体积感
+                shine = lerp_color(fill_color, "#FFFFFF", 0.16 + 0.10 * hover)
+                self.create_line(
+                    inset + 10, inset + 1 + press_dy, w - inset - 10,
+                    inset + 1 + press_dy, fill=shine,
+                )
         elif style["hover_fill"] and hover > 0:
             tone = lerp_color(self._surface, style["hover_fill"], hover)
             rounded_rect(
-                self, 0, 0, w, h, RADIUS, fill=tone, outline="",
+                self, 0, 0, w, h, radius, fill=tone, outline="",
             )
 
         border = style["border"]
@@ -587,12 +607,12 @@ class FxButton(tk.Canvas):
             if disabled and self._variant in ("secondary", "soft"):
                 # 虚线边框是「当前不可用」最直接的视觉信号
                 rounded_rect(
-                    self, 1, 1, w - 1, h - 1, RADIUS,
+                    self, 1, 1, w - 1, h - 1, radius,
                     outline=border_color, dash=(2, 3),
                 )
             else:
                 rounded_rect(
-                    self, 1, 1, w - 1, h - 1, RADIUS, outline=border_color,
+                    self, 1, 1, w - 1, h - 1, radius, outline=border_color,
                 )
 
         # 只有主操作保留酸柠反馈；普通按钮用纸白描边，避免满屏闪绿光
@@ -603,17 +623,11 @@ class FxButton(tk.Canvas):
         else:
             signal, signal_hot = TEXT, TEXT
 
-        if hover > 0.02:
-            ring = lerp_color(signal, signal_hot, press)
+        if hover > 0.02 and self._variant == "primary":
+            ring = lerp_color(signal, signal_hot, 0.35 + 0.4 * press)
             rounded_rect(
-                self, 1, 1, w - 2, h - 2, RADIUS, outline=ring, width=2,
+                self, 1, 1, w - 2, h - 2, radius, outline=ring, width=1,
             )
-            if not FLAT_UI:
-                self.create_line(
-                    inset + 3, inset + 1 + press_dy, w - inset - 3,
-                    inset + 1 + press_dy,
-                    fill=lerp_color(self._surface, signal_hot, 0.55 * hover),
-                )
 
         fg = style["fg"]
         if not self._enabled:
@@ -639,7 +653,7 @@ class FxButton(tk.Canvas):
             half = min(w, h) / 2
             pad1 = int(round(max(0, half * (1 - r))))
             pad2 = min(int(half) - 1, pad1 + 4)
-            ripple_radius = max(2, int(RADIUS * (1 - r))) if FLAT_UI else 0
+            ripple_radius = max(2, int(radius * (1 - r))) if FLAT_UI else 0
             rounded_rect(
                 self, pad1, pad1, w - pad1, h - pad1, ripple_radius,
                 outline=lerp_color(signal_hot, self._surface, r),
@@ -653,7 +667,7 @@ class FxButton(tk.Canvas):
 
         if self._focus:
             rounded_rect(
-                self, 0, 0, w - 1, h - 1, RADIUS,
+                self, 0, 0, w - 1, h - 1, radius,
                 outline=ACCENT if self._variant != "ink" else LIGHT_INK,
                 width=1,
             )
@@ -749,10 +763,13 @@ class AppHeader(tk.Frame):
 
     HEIGHT = 64
     SECTIONS = {
-        "collect": ("采集", "01"),
-        "site": ("站点", "02"),
-        "log": ("日志", "03"),
-        "result": ("结果", "04"),
+        # 第二项原先是两位编号；左侧导航已不带编号，这里一并去掉，
+        # 分区编号不再出现在界面上（快捷键见 Ctrl+K / ? 帮助）。
+        "collect": ("采集", ""),
+        "flow": ("流水线", ""),
+        "site": ("站点", ""),
+        "log": ("日志", ""),
+        "result": ("结果", ""),
     }
 
     def __init__(
@@ -773,49 +790,58 @@ class AppHeader(tk.Frame):
         brand = tk.Frame(self, bg=HEADER)
         brand.pack(side="left", padx=(18, 0))
         mark = tk.Canvas(
-            brand, width=30, height=30, bg=ACCENT, highlightthickness=0, bd=0,
+            brand, width=30, height=30, bg=HEADER,
+            highlightthickness=1, highlightbackground=BORDER, bd=0,
         )
-        mark.pack(side="left", padx=(0, 10))
+        mark.pack(side="left", padx=(0, 12))
         self._draw_mark(mark)
         texts = tk.Frame(brand, bg=HEADER)
         texts.pack(side="left")
         tk.Label(
-            texts, text="LOCAL NODE 01", font=FONT_CODE, fg=FAINT, bg=HEADER
+            texts, text="LOCAL NODE 01", font=FONT_KICKER, fg=FAINT, bg=HEADER
         ).pack(anchor="w")
         tk.Label(
-            texts, text="网页爬虫", font=(FAMILY, 17, "bold"), fg=TEXT, bg=HEADER
-        ).pack(anchor="w")
+            texts, text="网页爬虫", font=FONT_BRAND, fg=TEXT, bg=HEADER
+        ).pack(anchor="w", pady=(1, 0))
 
         right = tk.Frame(self, bg=HEADER)
         right.pack(side="right", padx=(0, 16))
 
         self.clock_var = tk.StringVar(value="")
         tk.Label(
-            right, textvariable=self.clock_var, font=FONT_CODE, fg=MUTED, bg=HEADER
+            right, textvariable=self.clock_var, font=FONT_KICKER, fg=MUTED, bg=HEADER
         ).pack(side="right", padx=(10, 0))
 
         tk.Label(
-            right, text=f"v{version}", font=FONT_CODE, fg=HEADER_SUB,
-            bg=HEADER_HATCH if FLAT_UI else CARD_2, padx=8, pady=3,
+            right, text=f"v{version}", font=FONT_KICKER, fg=HEADER_SUB,
+            bg=HEADER, padx=8, pady=3,
         ).pack(side="right", padx=(10, 0))
         self._build_telemetry(right)
 
         # 当前分区：只做定位提示，不再提供第二套可点击的页签
         section = tk.Frame(self, bg=HEADER)
-        section.pack(side="left", padx=(36, 0), pady=(20, 0))
-        tk.Frame(section, bg=ACCENT, width=3, height=24).pack(side="left")
-        self._section_var = tk.StringVar(value="采集 · COLLECT 01")
-        self._section_label = tk.Label(
-            section, textvariable=self._section_var,
-            font=FONT_SECTION, fg=TEXT, bg=HEADER,
+        section.pack(side="left", padx=(36, 0), pady=(16, 0))
+        tk.Frame(section, bg=DIVIDER, width=1, height=20).pack(side="left")
+        self._section_name = tk.Label(
+            section, text="采集", font=FONT_SECTION, fg=TEXT, bg=HEADER,
         )
-        self._section_label.pack(side="left", padx=(10, 0))
+        self._section_name.pack(side="left", padx=(12, 0))
+        self._section_code = tk.Label(
+            section, text="", font=FONT_KICKER, fg=FAINT, bg=HEADER,
+        )
+        self._section_var = tk.StringVar(value="采集")
+        self._section_label = self._section_name
 
         self._tick()
 
     def set_active(self, key: str) -> None:
-        label, code = self.SECTIONS.get(key, ("采集", "01"))
-        self._section_var.set(f"{label} · {code}")
+        label, code = self.SECTIONS.get(key, ("采集", ""))
+        self._section_var.set(f"{label} · {code}" if code else label)
+        try:
+            self._section_name.configure(text=label)
+            self._section_code.configure(text=code)
+        except tk.TclError:
+            pass
 
     def _tick(self) -> None:
         from datetime import datetime
@@ -824,19 +850,18 @@ class AppHeader(tk.Frame):
         self._clock_job = self.after(30000, self._tick)
 
     def _draw_mark(self, canvas: tk.Canvas) -> None:
-        """酸柠檬方块里的黑色六边形，作为品牌标记。"""
+        """发丝六边形，中心留一枚很小的柠檬点，作为安静的品牌标记。"""
         canvas.create_polygon(
-            15, 4, 26, 9, 26, 21, 15, 26, 4, 21, 4, 9,
-            outline=ACTION_TEXT, fill="", width=2,
+            15, 5, 25, 10, 25, 20, 15, 25, 5, 20, 5, 10,
+            outline=MUTED, fill="", width=1,
         )
-        canvas.create_line(9, 15, 21, 15, fill=ACTION_TEXT, width=2)
-        canvas.create_line(15, 9, 15, 22, fill=ACTION_TEXT, width=2)
+        canvas.create_oval(13, 13, 17, 17, fill=ACCENT, outline="")
 
     def _build_telemetry(self, parent: tk.Misc) -> None:
         """顶栏右侧的实时状态：连接状态 + 已抓页数 / 写入条数。"""
         self.telemetry_var = tk.StringVar(value="IDLE · 0 页 · 0 条")
         self._telemetry_label = tk.Label(
-            parent, textvariable=self.telemetry_var, font=FONT_CODE,
+            parent, textvariable=self.telemetry_var, font=FONT_CAPTION,
             fg=MUTED, bg=HEADER,
         )
         self._telemetry_label.pack(side="right", padx=(10, 0))
@@ -883,13 +908,13 @@ class AppHeader(tk.Frame):
         if width <= 1 or height <= 1:
             return
         canvas.delete("all")
-        step = 18
-        for x in range(-height, width + height, step):
-            canvas.create_line(x, height, x + height, 0, fill=HEADER_HATCH)
+        # 顶栏保持干净的夜空，不再铺斜纹
+        canvas.create_rectangle(0, 0, width, height, fill=HEADER, outline="")
 
 
 _RAIL_ITEMS = (
     ("collect", "采集", "grid"),
+    ("flow", "流水线", "nodes"),
     ("site", "站点", "layers"),
     ("log", "日志", "terminal"),
     ("result", "结果", "table"),
@@ -908,6 +933,12 @@ def _paint_icon(canvas: tk.Canvas, kind: str, color: str) -> None:
                 canvas.create_rectangle(
                     x, y, x + 5.5, y + 5.5, outline=color, width=pen
                 )
+    elif kind == "nodes":
+        # 流水线：三个节点用折线串起来
+        canvas.create_rectangle(2.5, 3.0, 8.0, 8.5, outline=color, width=pen)
+        canvas.create_rectangle(12.0, 11.5, 17.5, 17.0, outline=color, width=pen)
+        canvas.create_line(8.0, 5.75, 14.75, 5.75, 14.75, 11.5, fill=color, width=pen)
+        canvas.create_line(5.25, 8.5, 5.25, 14.25, 12.0, 14.25, fill=color, width=pen)
     elif kind == "layers":
         canvas.create_polygon(
             10, 2.5, 17.5, 6.5, 10, 10.5, 2.5, 6.5,
@@ -945,10 +976,10 @@ def _paint_icon(canvas: tk.Canvas, kind: str, color: str) -> None:
 
 
 class NavRail(tk.Frame):
-    """左侧竖直索引栏：编号 + 线性图标 + 选中反白块。
+    """左侧竖直导航：线性图标 + 中文名 + 当前项指示，保持克制。
 
-    选中项不是一条细线，而是一整块纸白底 + 柠檬竖条；
-    设置项沉到栏底，和四个工作视图分开。
+    选中项是浅底 + 柠檬竖条 + 亮色图标（纸面主题才用酸柠底）；
+    编号不再上屏（快捷键帮助里仍有 Ctrl+1–5），设置项沉到栏底。
     """
 
     WIDTH = 84
@@ -968,7 +999,7 @@ class NavRail(tk.Frame):
 
         for index, (key, label, kind) in enumerate(_RAIL_ITEMS):
             holder = tk.Frame(
-                self, bg=HEADER, height=72, takefocus=1,
+                self, bg=HEADER, height=64, takefocus=1,
                 highlightthickness=1, highlightbackground=HEADER,
             )
             holder.pack(
@@ -985,13 +1016,13 @@ class NavRail(tk.Frame):
             icon = tk.Canvas(
                 holder, width=20, height=20, bg=HEADER, highlightthickness=0, bd=0
             )
-            icon.place(relx=0.5, y=17, anchor="n")
+            icon.place(relx=0.5, y=13, anchor="n")
+            # 编号标签保留给绘制逻辑统一着色，但不再摆上屏，导航更安静
             code = tk.Label(
-                holder, text=f"{index + 1:02d}", font=FONT_CODE, fg=FAINT, bg=HEADER
+                holder, text=f"{index + 1:02d}", font=FONT_KICKER, fg=FAINT, bg=HEADER
             )
-            code.place(x=10, y=7, anchor="nw")
             text = tk.Label(holder, text=label, font=FONT_SMALL, fg=MUTED, bg=HEADER)
-            text.place(relx=0.5, y=46, anchor="n")
+            text.place(relx=0.5, y=40, anchor="n")
             for widget in (holder, icon, text, code, accent):
                 widget.bind("<Button-1>", lambda _e, k=key: self._click(k))
             holder.configure(cursor="hand2")
@@ -1068,7 +1099,7 @@ class NavRail(tk.Frame):
         if active:
             _paint_icon(icon, kind, ACTION_TEXT if paper else ACCENT)
             text.configure(fg=ACTION_TEXT if paper else TEXT)
-            code.configure(fg="#E0E7FF" if paper else MUTED)
+            code.configure(fg=ACTION_TEXT if paper else MUTED)
         elif hovered:
             _paint_icon(icon, kind, TEXT)
             text.configure(fg=TEXT)
@@ -1262,7 +1293,7 @@ def bind_row_feedback(
     tree: ttk.Treeview,
     *,
     hover_bg: str = CARD_2,
-    press_bg: str = "#2B2D25",
+    press_bg: str = PRESS_BG,
 ) -> None:
     """给表格行补 hover 高亮和按下闪亮；不动原有的选中/新行高亮。"""
     tree.tag_configure("row_hover", background=hover_bg)

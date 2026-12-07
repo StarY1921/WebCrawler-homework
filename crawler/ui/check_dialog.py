@@ -24,11 +24,12 @@ from .theme import (
     MUTED,
     OK,
     OK_BG,
-    PAGE_X,
-    PAGE_Y,
     TEXT,
     WARN,
     WARN_BG,
+    DIALOG_X,
+    DIALOG_Y,
+    style_window,
 )
 from .widgets import primary_button, scrollbar, section_label
 from .motion import animate_window
@@ -50,13 +51,14 @@ class SelectorCheckDialog(tk.Toplevel):
         self.geometry("760x660")
         self.minsize(600, 500)
         self.transient(master.winfo_toplevel())
+        style_window(self)
 
-        outer = tk.Frame(self, bg=BG, padx=PAGE_X, pady=PAGE_Y)
+        outer = tk.Frame(self, bg=BG, padx=DIALOG_X, pady=DIALOG_Y)
         outer.pack(fill="both", expand=True)
 
         # 底部按钮先占位：样例文本再长，关闭按钮也不会被挤出窗口
         btns = tk.Frame(outer, bg=BG)
-        btns.pack(side="bottom", fill="x", pady=(PAGE_Y, 0))
+        btns.pack(side="bottom", fill="x", pady=(DIALOG_Y, 0))
         primary_button(btns, "关闭", lambda: self.destroy()).pack(side="right")
 
         summary = tk.Frame(

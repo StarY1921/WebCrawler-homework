@@ -4,6 +4,7 @@
 
     python tools/capture_ui.py
     python tools/capture_ui.py --size 1440x900 --out docs/gui.png
+    python tools/capture_ui.py --view flow --drawer log --with-settings --out x.png
 
 做法：启动真实的 ``CrawlerApp``，等启动动画结束，用 ``PrintWindow`` 抓窗口位图。
 不抢焦点、不改用户的 ``settings.json``，所以可以在任何会话里随手跑一次。
@@ -96,6 +97,35 @@ def main() -> int:
     parser.add_argument("--size", default="1440x900", help="窗口尺寸，如 1440x900")
     parser.add_argument("--wait", type=float, default=4.0, help="等启动动画结束的秒数")
     parser.add_argument("--max-width", type=int, default=1440, help="输出图最大宽度")
+    parser.add_argument(
+        "--view", default="collect",
+        choices=("collect", "flow", "site", "log", "result"),
+        help="截哪个视图（默认采集概览）",
+    )
+    parser.add_argument(
+        "--drawer", default="log", choices=("log", "run", "activity", "closed"),
+        help="流水线视图右侧抽屉的分页；closed 表示收起",
+    )
+    parser.add_argument(
+        "--demo-run", type=float, default=0.0, metavar="SECONDS",
+        help="用临时目录跑离线示例，开跑 SECONDS 秒后截图（拍运行中的状态；不碰 data/）",
+    )
+    parser.add_argument(
+        "--effects", choices=("off", "simple", "rich"), default=None,
+        help="临时指定动效强度（不写回 settings.json）",
+    )
+    parser.add_argument(
+        "--background", choices=("plain", "grid", "orbit"), default=None,
+        help="临时指定背景样式（不写回 settings.json）",
+    )
+    parser.add_argument(
+        "--settings-dialog", action="store_true",
+        help="截设置窗口（看动效强度与背景选项），而不是主窗口",
+    )
+    parser.add_argument(
+        "--with-settings", action="store_true",
+        help="只读载入本机 settings.json（站点与运行历史），不写回、不启动 API",
+    )
     args = parser.parse_args()
 
     try:
@@ -106,18 +136,91 @@ def main() -> int:
     config_path = ROOT / "config" / "sites.yaml"
     config = load_config(config_path)
 
+    settings = None
+    if args.with_settings:
+        from dataclasses import replace
+
+        from crawler.ui.settings import load_settings, settings_path
+
+        loaded = load_settings(settings_path(ROOT))
+        if loaded is not None:
+            # 截图只借用站点与历史：不自启 API、不检查更新、不恢复窗口位置
+            settings = replace(
+                loaded, api_enabled=False, update_url="", geometry="", zoomed=False,
+            )
+
+    if args.effects or args.background:
+        from dataclasses import replace as _replace
+
+        from crawler.ui.settings import Settings as _Settings
+
+        settings = _replace(
+            settings or _Settings(),
+            **({"effects": args.effects} if args.effects else {}),
+            **({"background": args.background} if args.background else {}),
+        )
+
+    base_dir = ROOT
+    if args.demo_run > 0:
+        import tempfile
+
+        # 示例输出和运行历史都写进临时目录，不污染项目里的 data/
+        base_dir = Path(tempfile.mkdtemp(prefix="crawler-capture-"))
+
     root = tk.Tk()
-    app = CrawlerApp(root, ROOT, config_path, config)
+    app = CrawlerApp(root, base_dir, config_path, config, settings=settings)
     # 截图不该覆盖用户真实的设置文件
     app._save_settings = lambda: None  # type: ignore[method-assign]
 
     started = time.monotonic()
+    demo_at: list[float] = []
 
     def grab() -> None:
         if time.monotonic() - started < args.wait:
             root.after(250, grab)
             return
+        if args.demo_run > 0:
+            if not demo_at:
+                if args.view != "collect":
+                    app._switch_view(args.view)
+                app._quick_demo()
+                demo_at.append(time.monotonic())
+            if time.monotonic() - demo_at[0] < args.demo_run:
+                root.after(250, grab)
+                return
 
+        if args.settings_dialog:
+            from crawler.ui.settings import Settings as _S
+            from crawler.ui.settings_dialog import SettingsDialog
+
+            dialog = SettingsDialog(
+                root, app.settings or _S(), lambda _s: None,
+                base_dir=base_dir, config_path=config_path,
+            )
+            dialog.update()
+            time.sleep(0.8)
+            dialog.update()
+            dwnd = ctypes.windll.user32.GetAncestor(dialog.winfo_id(), GA_ROOT)
+            image = _capture(dwnd)
+            if image is None:
+                print("截图失败：设置窗口尺寸为 0", file=sys.stderr)
+                root.destroy()
+                return
+            out = Path(args.out)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            image.save(out)
+            print(f"saved {out} ({image.width}x{image.height})")
+            root.destroy()
+            return
+
+        if args.view != "collect":
+            app._switch_view(args.view)
+        if args.view == "flow":
+            if args.drawer == "closed":
+                app._set_right_visible(False)
+            else:
+                app._set_right_visible(True)
+                app._set_drawer_tab(args.drawer)
         hwnd = ctypes.windll.user32.GetAncestor(root.winfo_id(), GA_ROOT)
         ctypes.windll.user32.ShowWindow(hwnd, SW_SHOWNOACTIVATE)
         root.geometry(f"{width}x{height}")

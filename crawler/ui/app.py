@@ -70,6 +70,8 @@ from .account_dialog import AccountDialog
 from .change_dialog import ChangeDialog
 from .cookie_dialog import CookieDialog
 from ..selector_check import format_report_text, run_selector_check
+from . import effects
+from .backdrop import BackdropCanvas, repaint_all
 from .fx import CompositionChart, PulseDot, Sparkline, lerp_color
 from .guide import GuideWindow
 from .motion import DUR, REDUCED_MOTION, Tween
@@ -79,6 +81,8 @@ from .panels import (
     CrawlFlowMixin,
     DashboardMixin,
     HistoryMixin,
+    MonitorMixin,
+    PipelineMixin,
     SettingsPanelMixin,
     SiteViewMixin,
 )
@@ -89,7 +93,6 @@ from .theme import (
     ACTION_DISABLED,
     BG,
     BORDER,
-    BORDER_SOFT,
     BORDER_STRONG,
     CARD,
     CARD_2,
@@ -101,16 +104,15 @@ from .theme import (
     FAMILY,
     FONT,
     FONT_BOLD,
+    FONT_CAPTION,
     FONT_CODE,
     FONT_DATA,
-    FONT_HERO_NUMBER,
+    FONT_KICKER,
     FONT_NUMBER,
+    FONT_PAGE_TITLE,
     FONT_SECTION,
     FONT_SMALL,
-    FONT_TITLE,
     HEADER,
-    HERO_BG,
-    HERO_IMAGE,
     IDLE,
     IDLE_BG,
     MUTED,
@@ -119,10 +121,13 @@ from .theme import (
     TEXT,
     WARN,
     WARN_BG,
-    apply_dark_titlebar,
+    style_window,
+    tracked,
     apply_theme,
     apply_ui_scale,
     asset_path,
+    DIALOG_X,
+    DIALOG_Y,
 )
 from .widgets import (
     AppHeader,
@@ -156,8 +161,17 @@ _FORMAT_LABELS = {
     "all": "全部格式",
 }
 
-# 主视觉四步流程：画在画布上，不套底板，底图才能整条连过去
+# 四步流程：任务卡阶段轨与流水线画布共用这份顺序
 _HERO_FLOW_STEPS = ("站点", "列表", "详情", "落盘")
+
+# 页面标题带：(拉丁标识, 衬线标题, 一行说明)
+_PAGE_HEADS = {
+    "collect": ("OVERVIEW", "采集概览", "本地运行 · 数据只存本机"),
+    "flow": ("PIPELINE", "流水线", "站点 → 列表 → 详情 → 落盘 · 点卡片编辑该环节"),
+    "site": ("SOURCE", "站点配置", "字段、去重与运行历史"),
+    "log": ("LOG", "运行日志", "按级别筛选、搜索与失败诊断"),
+    "result": ("RESULTS", "结果预览", "实时写入的条目与导出"),
+}
 
 
 class _QueueHandler(logging.Handler):
@@ -181,6 +195,8 @@ class CrawlerApp(
     SettingsPanelMixin,
     DashboardMixin,
     CrawlFlowMixin,
+    MonitorMixin,
+    PipelineMixin,
 ):
     def __init__(
         self,
@@ -234,6 +250,18 @@ class CrawlerApp(
         self._log_search_job: Optional[str] = None
         # 窗口最小化时暂停呼吸灯 / 进度动画
         self._ambient_paused = False
+        # 动效强度 / 背景样式：界面本地偏好，先于任何控件定稿
+        effects.configure(
+            settings.effects if settings else "simple",
+            settings.background if settings else "grid",
+        )
+        self._fx_job: Optional[str] = None
+        self._intro_tweens: list = []
+        # 流水线画布：每个站点拖动过的卡片位置（界面本地状态，随 settings.json 保存）
+        self._pipe_layouts: dict[str, list[float]] = {
+            key: list(values)
+            for key, values in (settings.pipeline_layout if settings else {}).items()
+        }
         self._status_tween: Optional[Tween] = None
         self._status_bg = IDLE_BG
         self._status_dot = IDLE
@@ -332,33 +360,38 @@ class CrawlerApp(
         self._build_system_bar()
         self._build_toast()
 
-        shell = tk.Frame(self.root, bg=BG)
+        # 底板、主区、标题带、工作区都是同色 Canvas：装饰画在卡片缝隙和页边距里，
+        # 卡片与面板仍是实底；背景选「纯色」时它们和原来的 Frame 没有区别
+        shell = BackdropCanvas(self.root, "shell")
         shell.pack(fill="both", expand=True)
 
         self.rail = NavRail(shell, on_select=self._on_rail)
         self.rail.pack(side="left", fill="y")
 
-        main = tk.Frame(shell, bg=BG)
-        main.pack(side="left", fill="both", expand=True, padx=(24, 24), pady=(16, 8))
+        main = BackdropCanvas(shell, "main")
+        main.pack(side="left", fill="both", expand=True, padx=(24, 24), pady=(16, 14))
         main.columnconfigure(0, weight=1)
         main.rowconfigure(1, weight=1)
+        shell.target = main
+        main.bind("<Configure>", lambda _e: shell.schedule(), add="+")
+        self._shell_canvas, self._main_canvas = shell, main
 
-        self._build_hero(main).grid(row=0, column=0, sticky="ew", pady=(0, 12))
+        head = self._build_page_head(main)
+        head.grid(row=0, column=0, sticky="ew", pady=(0, 14))
+        main.rule_after = head
+        head.bind("<Configure>", lambda _e: main.schedule(), add="+")
 
-        content = tk.Frame(main, bg=BG)
+        content = BackdropCanvas(main, "content")
         content.grid(row=1, column=0, sticky="nsew")
         self._content = content
         content.columnconfigure(0, weight=1)
-        content.columnconfigure(1, weight=0, minsize=330)
         content.rowconfigure(0, weight=1)
 
-        self.left = tk.Frame(content, bg=BG)
-        self.left.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
+        # 单栏工作区：概览 / 流水线 / 站点 / 日志 / 结果按视图切换行。
+        # 原右侧指标栏（本次运行 / 最近运行 / 登录态）收进流水线右侧抽屉。
+        self.left = BackdropCanvas(content, "content")
+        self.left.grid(row=0, column=0, sticky="nsew")
         self.left.columnconfigure(0, weight=1)
-
-        right = tk.Frame(content, bg=BG)
-        right.grid(row=0, column=1, sticky="nsew")
-        self._right_panel = right
         self._right_visible = True
         self._panel_auto = True
 
@@ -367,7 +400,9 @@ class CrawlerApp(
         self._build_sash(self.left)
         self._build_preview_card(self.left)
         self._build_site_panel(self.left)
-        self._build_right(right)
+        self._build_monitor(self.left)
+        self._build_pipeline(self.left)
+        self._right_panel = self._drawer
         self._build_shortcuts()
         # 日志区默认高度来自上次拖动；预览区吃掉剩余空间
         self._log_row_min = 0
@@ -378,6 +413,7 @@ class CrawlerApp(
         self.root.bind("<Configure>", self._on_root_resize)
         self.root.after_idle(lambda: self._apply_responsive(self.root.winfo_width()))
         self.root.after_idle(self._fit_vertical)
+        self.root.after_idle(self._ensure_fx_loop)
 
     def _initial_size(self) -> tuple[int, int]:
         """默认 1280x940；小屏上收窄到最低可用尺寸，避免一打开就超出屏幕。"""
@@ -410,88 +446,51 @@ class CrawlerApp(
         self.db_total_var = tk.StringVar(value="—")
         self._last_page_at = 0.0
 
-    def _build_hero(self, parent: tk.Frame) -> tk.Frame:
-        """主视觉带：虚化立绘底图 + 大标题 / 读数 / 流程说明。
+    def _build_page_head(self, parent: tk.Frame) -> tk.Frame:
+        """页面标题带：拉丁标识 + 衬线标题 + 一行说明，右侧是状态胶囊。
 
-        左侧压暗成文字安全区，人物只在中段隐约露出；中段放一块状态摘要
-        和四步流程说明，既填补空白，也不遮挡人物脸部。找不到底图时退回
-        纯石墨，界面照常可用。
+        取代旧的主视觉底图：纯色底、无装饰，层级只剩「标题 / 状态」两级，
+        读数交给概览页的大号状态卡，四步流程交给流水线画布。
         """
-        hero_bg = HERO_BG
-        hero = tk.Frame(
-            parent, bg=hero_bg, height=156,
-            highlightbackground=BORDER, highlightthickness=1,
+        head = BackdropCanvas(parent, "head")
+        self._head_canvas = head
+        head.columnconfigure(0, weight=1)
+        titles = tk.Frame(head, bg=BG)
+        titles.grid(row=0, column=0, sticky="w")
+        self._page_kicker_var = tk.StringVar(value="")
+        self._page_title_var = tk.StringVar(value="")
+        self._page_sub_var = tk.StringVar(value="")
+        self._page_kicker_label = tk.Label(
+            titles, textvariable=self._page_kicker_var, font=FONT_KICKER,
+            fg=FAINT, bg=BG, anchor="w",
         )
-        hero.pack_propagate(False)
-        canvas = tk.Canvas(hero, bg=hero_bg, highlightthickness=0, bd=0)
-        canvas.pack(fill="both", expand=True)
-        self._hero_canvas = canvas
-        self._hero_items: dict[str, int] = {}
-
-        # 底层：虚化立绘整条铺满。先建，后续文字与细线都压在它上面
-        self._hero_photo: Optional[tk.PhotoImage] = None
-        hero_art = self._asset_path("theme/hero-blur.png")
-        if HERO_IMAGE and hero_art is not None:
-            try:
-                self._hero_photo = tk.PhotoImage(file=str(hero_art))
-                canvas.create_image(
-                    0, 0, anchor="nw", image=self._hero_photo
-                )
-            except tk.TclError:
-                self._hero_photo = None
-
-        self._hero_rule_v = canvas.create_line(0, 0, 0, 0, fill=BORDER_STRONG)
-        self._hero_rule_h = canvas.create_line(0, 0, 0, 0, fill=BORDER_STRONG, width=1)
-
-        canvas.create_text(
-            24, 10, anchor="w", text="COLLECTION NODE 01",
-            font=FONT_CODE, fill=FAINT,
+        self._page_kicker_label.pack(fill="x")
+        title_row = tk.Frame(titles, bg=BG)
+        title_row.pack(fill="x", pady=(2, 0))
+        self._page_title_label = tk.Label(
+            title_row, textvariable=self._page_title_var, font=FONT_PAGE_TITLE,
+            fg=TEXT, bg=BG, anchor="w",
         )
-        canvas.create_text(
-            24, 40, anchor="w", text="采集控制台",
-            font=FONT_TITLE, fill=TEXT,
+        self._page_title_label.pack(side="left")
+        self._page_sub_label = tk.Label(
+            title_row, textvariable=self._page_sub_var, font=FONT_SMALL,
+            fg=MUTED, bg=BG, anchor="w",
         )
-        canvas.create_text(
-            24, 74, anchor="w",
-            text="配置化采集 · 本地运行 · 数据只存本机",
-            font=FONT_CODE, fill=MUTED,
-        )
+        self._page_sub_label.pack(side="left", padx=(16, 0), pady=(10, 0))
 
-        readouts = (
-            ("列表页 PAGES", "pages"),
-            ("已写入 ITEMS", "items"),
-            ("耗时 ELAPSED", "elapsed"),
-        )
-        for index, (label, key) in enumerate(readouts):
-            x = 24 + index * 138
-            canvas.create_text(
-                x, 106, anchor="w", text=label, font=FONT_CODE, fill=MUTED
-            )
-            self._hero_items[key] = canvas.create_text(
-                x, 131, anchor="w", text="—",
-                font=FONT_HERO_NUMBER, fill=TEXT,
-            )
-        for key in ("pages", "items", "elapsed"):
-            self.metric_vars[key].trace_add("write", lambda *_: self._sync_hero())
-        self._sync_hero()
-        canvas.bind("<Configure>", self._layout_hero)
-        self._layout_hero()
-
-        # 中段：状态摘要 + 四步流程说明。两者都直接贴在画布上，
-        # 不再套一层深色底板，半透明底图才能整条连过去。
         self.status_var = tk.StringVar(value="空闲")
         self.hero_context_var = tk.StringVar(value="选择站点后开始")
         self.status_box = tk.Frame(
-            hero, bg=IDLE_BG,
+            head, bg=IDLE_BG,
             highlightbackground=BORDER_STRONG, highlightthickness=1,
         )
-        self.status_box.place(x=450, y=18)
+        self.status_box.grid(row=0, column=1, sticky="e")
         self.status_pill = tk.Frame(self.status_box, bg=IDLE_BG)
-        self.status_pill.pack(fill="x")
+        self.status_pill.pack(side="left")
         self.status_dot = tk.Label(
             self.status_pill, text="●", font=(FAMILY, 7), fg=IDLE, bg=IDLE_BG
         )
-        self.status_dot.pack(side="left", padx=(10, 5), pady=4)
+        self.status_dot.pack(side="left", padx=(12, 6), pady=6)
         self.status_label = tk.Label(
             self.status_pill,
             textvariable=self.status_var,
@@ -500,81 +499,31 @@ class CrawlerApp(
             bg=IDLE_BG,
             anchor="w",
         )
-        self.status_label.pack(side="left", fill="x", expand=True, padx=(0, 8), pady=3)
+        self.status_label.pack(side="left", padx=(0, 10), pady=5)
         self.hero_context_label = tk.Label(
             self.status_box,
             textvariable=self.hero_context_var,
-            font=FONT_SMALL,
+            font=FONT_CAPTION,
             fg=MUTED,
             bg=IDLE_BG,
             anchor="w",
         )
-        self.hero_context_label.pack(fill="x", padx=(10, 8), pady=(0, 6))
+        self.hero_context_label.pack(side="left", padx=(0, 14), pady=5)
 
         self._flow_stage = -1
         self._flow_state = "idle"
-        self._hero_mid_x = 450
-        self._draw_hero_flow()
         self.status_pulse = PulseDot(self.status_dot, ACCENT, ACCENT_SOFT)
-        self._layout_hero()
-        return hero
+        return head
 
-    def _hero_flow_color(self, index: int, passed: bool) -> str:
-        """四步流程的节点色：与任务卡阶段轨保持同一套语义。"""
-        if self._flow_state == "error" and index == self._flow_stage:
-            return ERROR
-        if index == self._flow_stage:
-            if self._flow_state in ("paused", "stopping", "stopped"):
-                return WARN
-            if self._flow_state == "done":
-                return OK
-            if self._flow_state == "running":
-                return ACCENT
-        if passed:
-            return TEXT
-        return MUTED if self._flow_state == "idle" else FAINT
+    def _set_page_head(self, key: str) -> None:
+        kicker, title, sub = _PAGE_HEADS.get(key, _PAGE_HEADS["collect"])
+        self._page_kicker_var.set(tracked(kicker))
+        self._page_title_var.set(title)
+        self._page_sub_var.set(sub)
 
     def _draw_hero_flow(self) -> None:
-        """把「站点 → 列表 → 详情 → 落盘」画在主视觉画布上。"""
-        canvas = getattr(self, "_hero_canvas", None)
-        if canvas is None:
-            return
-        canvas.delete("hero_flow")
-        steps = _HERO_FLOW_STEPS
-        pad, width = 22, 340
-        mid_x = getattr(self, "_hero_mid_x", 450)
-        step = (width - pad * 2) / (len(steps) - 1)
-        baseline = 100
-        for index in range(len(steps) - 1):
-            passed = self._flow_stage > index or self._flow_state == "done"
-            canvas.create_line(
-                mid_x + pad + index * step, baseline,
-                mid_x + pad + (index + 1) * step, baseline,
-                fill=(
-                    BORDER_STRONG
-                    if passed or self._flow_state == "idle"
-                    else BORDER_SOFT
-                ),
-                tags="hero_flow",
-            )
-        for index, name in enumerate(steps):
-            x = mid_x + pad + index * step
-            passed = index < self._flow_stage or self._flow_state == "done"
-            color = self._hero_flow_color(index, passed)
-            canvas.create_line(
-                x, baseline - 6, x, baseline + 5, fill=color, width=2,
-                tags="hero_flow",
-            )
-            if self._flow_state == "idle":
-                label_color = MUTED
-            elif index <= self._flow_stage or self._flow_state == "done":
-                label_color = color
-            else:
-                label_color = FAINT
-            canvas.create_text(
-                x, baseline + 12, anchor="n", text=name,
-                font=FONT_SMALL, fill=label_color, tags="hero_flow",
-            )
+        """四步流程的状态改由流水线画布呈现（旧主视觉流程条已移除）。"""
+        self._schedule_pipeline()
 
     def _set_hero_flow(self, stage: int, state: str = "running") -> None:
         self._flow_stage = max(-1, min(len(_HERO_FLOW_STEPS) - 1, int(stage)))
@@ -586,34 +535,6 @@ class CrawlerApp(
         self._flow_state = "idle"
         self._draw_hero_flow()
 
-    def _layout_hero(self, _event=None) -> None:
-        """左侧标题/读数，右侧状态与流程；底图已整条铺满，不随宽度移动。"""
-        canvas = self._hero_canvas
-        try:
-            width = canvas.winfo_width()
-            height = canvas.winfo_height()
-        except tk.TclError:
-            return
-        panel_w = 340
-        # 宽屏时右栏不贴边，窄屏时优先保证左侧标题和读数
-        mid_x = max(450, min(width - panel_w - 32, int(width * 0.66)))
-        self._hero_mid_x = mid_x
-        try:
-            canvas.coords(self._hero_rule_v, mid_x - 28, 12, mid_x - 28, height - 12)
-            canvas.coords(
-                self._hero_rule_h, 24, 94, max(24, min(mid_x - 48, 580)), 94
-            )
-        except tk.TclError:
-            pass
-        status_box = getattr(self, "status_box", None)
-        if status_box is None:
-            return
-        try:
-            status_box.place_configure(x=mid_x, y=18)
-        except tk.TclError:
-            pass
-        self._draw_hero_flow()
-
     def _on_window_unmap(self, _event=None) -> None:
         """窗口最小化时暂停呼吸灯和进度动画，降低后台占用。"""
         try:
@@ -622,6 +543,7 @@ class CrawlerApp(
         except tk.TclError:
             return
         self._ambient_paused = True
+        self._stop_fx_loop()
         self.status_pulse.stop()
         try:
             self.progress.stop()
@@ -635,10 +557,11 @@ class CrawlerApp(
         except tk.TclError:
             return
         # 还原 / 最大化后系统可能重置标题栏，再刷一次深色
-        apply_dark_titlebar(self.root)
+        style_window(self.root)
         if not self._ambient_paused:
             return
         self._ambient_paused = False
+        self._ensure_fx_loop()
         if self.worker is not None and self.worker.is_alive():
             self.status_pulse.start()
             try:
@@ -646,13 +569,6 @@ class CrawlerApp(
                     self.progress.start(12)
             except tk.TclError:
                 pass
-
-    def _sync_hero(self) -> None:
-        canvas = getattr(self, "_hero_canvas", None)
-        if canvas is None:
-            return
-        for key, item in self._hero_items.items():
-            canvas.itemconfigure(item, text=str(self.metric_vars[key].get()))
 
     def _build_system_bar(self) -> None:
         bar = tk.Frame(self.root, bg=HEADER, height=34)
@@ -663,27 +579,27 @@ class CrawlerApp(
         inner = tk.Frame(bar, bg=HEADER)
         inner.pack(fill="both", expand=True, padx=(24, 24))
         tk.Label(
-            inner, text="LOCAL NODE", font=FONT_CODE, fg=FAINT, bg=HEADER
+            inner, text="LOCAL NODE", font=FONT_KICKER, fg=FAINT, bg=HEADER
         ).pack(side="left", pady=9)
         self.footer_site_var = tk.StringVar(value="站点 —")
         self.footer_output_var = tk.StringVar(value="输出 尚未生成")
         tk.Label(
-            inner, textvariable=self.footer_site_var, font=FONT_CODE,
+            inner, textvariable=self.footer_site_var, font=FONT_CAPTION,
             fg=MUTED, bg=HEADER,
         ).pack(side="left", padx=(18, 0))
         tk.Label(
-            inner, textvariable=self.footer_output_var, font=FONT_CODE,
+            inner, textvariable=self.footer_output_var, font=FONT_CAPTION,
             fg=MUTED, bg=HEADER,
         ).pack(side="left", padx=(18, 0))
         tk.Label(
             inner, text="F5 开始 · Esc 停止 · Ctrl+K 命令 · ? 帮助",
-            font=FONT_CODE, fg=FAINT, bg=HEADER,
+            font=FONT_CAPTION, fg=FAINT, bg=HEADER,
         ).pack(side="right")
         tk.Label(
-            inner, text=f"v{__version__}", font=FONT_CODE, fg=FAINT, bg=HEADER
+            inner, text=f"v{__version__}", font=FONT_KICKER, fg=FAINT, bg=HEADER
         ).pack(side="right", padx=(0, 18))
         self.panel_link = link_button(
-            inner, "隐藏指标", self._toggle_right_panel
+            inner, "隐藏抽屉", self._toggle_right_panel
         )
         self.panel_link.pack(side="right", padx=(0, 18))
 
@@ -759,7 +675,7 @@ class CrawlerApp(
         self._toast_tween.start()
 
     def _switch_view(self, key: str) -> None:
-        if key not in ("collect", "site", "log", "result"):
+        if key not in ("collect", "flow", "site", "log", "result"):
             return
         if key == getattr(self, "_view", None):
             self.header.set_active(key)
@@ -769,41 +685,46 @@ class CrawlerApp(
         self._view = key
         self.header.set_active(key)
         self.rail.set_active(key)
+        self._set_page_head(key)
         # 直接切换 + 卡片快速入场，不再有覆盖全屏的擦拭/扫描动画
         self._apply_view(key)
         self._reveal_cards(key)
+        self._play_page_intro()
 
     def _apply_view(self, key: str) -> None:
         panels = {
             "task": self._task_card,
-            "log": self._log_card,
             "sash": self._sash,
             "preview": self._preview_card,
             "site": self._site_card_view,
+            "monitor": self._monitor_view,
+            "flow": self._pipeline_view,
         }
         visible = {
-            "collect": ("task", "log", "sash", "preview"),
+            # 概览：任务卡（主操作）+ 三张状态卡 + 趋势；日志与结果各有独立视图
+            "collect": ("task", "monitor"),
+            "flow": ("flow",),
             "site": ("site",),
-            "log": ("log",),
-            "result": ("preview",),
+            "log": (),
+            # 结果视图：日志在上、预览在下、中间一条可拖动的分隔条（原采集页的老布局）
+            "result": ("sash", "preview"),
         }[key]
         weights = {
-            # 采集视图：日志优先（2 份），预览保底 90px 后吃剩余空间。
-            # 这样 820 高的窗口里预览不会再被日志挤没，900 高时日志也有足够行数。
-            "collect": {1: 1, 3: 2},
+            "collect": {5: 1},
+            "flow": {6: 1},
             "site": {4: 1},
             "log": {1: 1},
-            "result": {3: 1},
+            "result": {1: 1, 3: 2},
         }[key]
-        for row in range(5):
+        for row in range(7):
             self.left.rowconfigure(row, weight=0)
         for row, weight in weights.items():
             self.left.rowconfigure(row, weight=weight)
-        self.left.rowconfigure(3, minsize=90 if key == "collect" else 0)
-        # 行 1 的 minsize 会一直占位：日志隐藏时必须清零，否则站点/结果视图顶部留一条大黑缝
-        if key in ("collect", "log"):
+        self.left.rowconfigure(3, minsize=160 if key == "result" else 0)
+        # 行 1 的 minsize 会一直占位：日志隐藏时必须清零，否则其它视图顶部留一条大黑缝
+        if key in ("collect", "log", "result"):
             self.root.after_idle(self._fit_vertical)
-        else:
+        if key not in ("log", "result"):
             self._log_row_min = 0
             self.left.rowconfigure(1, minsize=0)
         for name, widget in panels.items():
@@ -811,6 +732,11 @@ class CrawlerApp(
                 widget.grid()
             else:
                 widget.grid_remove()
+        self._place_log_card(key)
+        if key == "flow":
+            self.root.after_idle(self._draw_pipeline)
+        elif key == "collect":
+            self.root.after_idle(self._start_trend_intro)
 
     def _reveal_cards(self, key: str) -> None:
         """切换后让可见卡片快速依次入场。"""
@@ -822,17 +748,19 @@ class CrawlerApp(
             "preview": self._preview_card,
             "site": self._site_card_view,
         }
+        for index, widget in enumerate(getattr(self, "_monitor_cards", [])):
+            panels[f"monitor{index}"] = widget
         visible = {
-            "collect": ("task", "log", "preview"),
+            "collect": ("task", "monitor0", "monitor1", "monitor2", "monitor3"),
             "site": ("site",),
             "log": ("log",),
-            "result": ("preview",),
+            "result": ("log", "preview"),
         }.get(key, ())
         for index, name in enumerate(visible):
             widget = panels.get(name)
             reveal = getattr(widget, "reveal", None)
             if reveal is not None:
-                self.root.after(index * 18, reveal)
+                self.root.after(index * 50, reveal)
 
     def _on_rail(self, key: str) -> None:
         if key == "settings":
@@ -876,6 +804,7 @@ class CrawlerApp(
         if event.widget is not self.root:
             return
         self._apply_responsive(event.width)
+        self._fit_drawer(event.width)
         # 等这一轮布局结束再算高度：拖动窗口时 winfo_height 还是旧值，
         # 直接算会把上一次的日志高度当成这一次的。
         self.root.after_idle(self._fit_vertical)
@@ -883,20 +812,18 @@ class CrawlerApp(
     def _fit_vertical(self) -> None:
         """小窗口下压日志高度，优先保证结果预览不被挤没。"""
         view = getattr(self, "_view", "")
-        if view not in ("collect", "log"):
+        if view not in ("collect", "log", "result"):
             return
         try:
             root_h = self.root.winfo_height()
-            task_h = self._task_card.winfo_height() if view == "collect" else 0
         except tk.TclError:
             return
-        # 顶栏 + 主视觉 + 外边距的固定高度；用根窗口高度推算工作区，
+        # 顶栏 + 标题带 + 外边距的固定高度；用根窗口高度推算工作区，
         # 避免拖动窗口时 left.winfo_height() 还停留在上一帧的值。
-        total = max(0, root_h - 290)
+        total = max(0, root_h - 240)
         if total <= 1:
             return
-        # 矮窗口优先保住预览：收起任务卡的阶段轨（主视觉已有四步流程），
-        # 再把日志高度压到剩余空间里。
+        # 矮窗口优先保住概览的趋势图：收起任务卡的阶段轨（流水线画布已有四步状态）。
         compact = self.root.winfo_height() < 900
         phase = getattr(self, "_phase_box", None)
         # 简单模式本来就不显示阶段轨，自动布局不要把它重新放出来
@@ -911,13 +838,32 @@ class CrawlerApp(
                 self.log.configure(height=2 if compact else 3)
             except tk.TclError:
                 pass
-        limit = max(90, total - task_h - 90 - 8)
-        target = max(90, min(self._log_height, limit))
-        if target == getattr(self, "_log_row_min", 0):
+        if view == "collect":
+            self._fit_key = None
             return
+        preview_floor = 0
+        if view == "log":
+            # 日志视图里日志卡独占剩余高度，这里只给一个保底值
+            target = max(80, min(self._log_height, max(80, total - 16)))
+        else:
+            # 结果视图：预览空态需要标题 + 说明的完整高度，默认保底 160，
+            # 窗口不够时降到 110；日志高度先让位。
+            sash = 16
+            preview_floor = 160
+            limit = total - preview_floor - sash
+            if limit < 80:
+                preview_floor = max(110, preview_floor - (80 - max(limit, 0)))
+                limit = total - preview_floor - sash
+            target = max(80, min(self._log_height, max(80, limit)))
+        key = (view, target, preview_floor)
+        if key == getattr(self, "_fit_key", None):
+            return
+        self._fit_key = key
         self._log_row_min = target
         try:
             self.left.rowconfigure(1, minsize=target)
+            if view == "result":
+                self.left.rowconfigure(3, minsize=preview_floor)
         except tk.TclError:
             pass
 
@@ -933,28 +879,129 @@ class CrawlerApp(
             return
         self._set_right_visible(width >= 1240, auto=True)
 
+    # ------------------------------------------------------------------
+    # 动效强度 / 背景样式（界面本地偏好）
+    # ------------------------------------------------------------------
+
+    def _play_page_intro(self) -> None:
+        """切页：标题与说明淡入；rich 再加页标识解码和一道扫线。"""
+        for tween in self._intro_tweens:
+            tween.cancel()
+        self._intro_tweens = []
+        if not effects.enabled("simple"):
+            return
+        for label, target in (
+            (self._page_title_label, TEXT),
+            (self._page_sub_label, MUTED),
+        ):
+            tween = effects.fade_label(label, BG, target, 260)
+            if tween is not None:
+                self._intro_tweens.append(tween)
+        if effects.enabled("rich"):
+            kicker = self._page_kicker_var.get()
+            tween = effects.scramble(
+                self._page_kicker_label, self._page_kicker_var.set, kicker, 420
+            )
+            if tween is not None:
+                self._intro_tweens.append(tween)
+            self._main_canvas.streak(560)
+
+    def _slide_drawer_in(self) -> None:
+        """rich：抽屉展开时宽度从窄到宽滑入；其余强度直接显示。"""
+        if not effects.enabled("rich") or getattr(self, "_view", "") != "flow":
+            return
+        target = int(getattr(self, "_drawer_w", 0) or 0)
+        if target < 120:
+            return
+        start = 40
+
+        def frame(t: float) -> None:
+            try:
+                self._drawer.configure(width=int(start + (target - start) * t))
+            except tk.TclError:
+                pass
+
+        from .motion import ease_out_expo
+
+        Tween(self.root, 280, frame, ease_out_expo, frame_ms=34).start()
+
+    def _apply_look_preferences(self, settings: Optional[Settings] = None) -> None:
+        """设置保存后立即套用动效强度与背景样式，不用重启。"""
+        source = settings or self.settings
+        if source is not None:
+            effects.configure(source.effects, source.background)
+        repaint_all()
+        try:
+            self._draw_pipeline(grid=True)
+        except tk.TclError:
+            pass
+        self._start_trend_intro()
+        self._stop_fx_loop()
+        self._ensure_fx_loop()
+
+    def _fx_should_run(self) -> bool:
+        return (
+            effects.enabled("rich")
+            and effects.background() != "plain"
+            and not self._ambient_paused
+        )
+
+    def _ensure_fx_loop(self) -> None:
+        """rich 的环境动画（卫星、扫光）：约 10fps 的一个小定时器，最小化时停掉。"""
+        if self._fx_job is not None or not self._fx_should_run():
+            return
+        try:
+            self._fx_job = self.root.after(100, self._fx_tick)
+        except tk.TclError:
+            self._fx_job = None
+
+    def _stop_fx_loop(self) -> None:
+        if self._fx_job is not None:
+            try:
+                self.root.after_cancel(self._fx_job)
+            except tk.TclError:
+                pass
+            self._fx_job = None
+        try:
+            self._main_canvas.delete("sweep")
+        except (tk.TclError, AttributeError):
+            pass
+
+    def _fx_tick(self) -> None:
+        self._fx_job = None
+        if not self._fx_should_run():
+            self._stop_fx_loop()
+            return
+        now = time.perf_counter()
+        running = getattr(self, "_flow_state", "idle") == "running"
+        try:
+            self._head_canvas.step(now, running)
+            self._main_canvas.step(now, running)
+        except tk.TclError:
+            return
+        self._ensure_fx_loop()
+
     def _toggle_right_panel(self) -> None:
         self._set_right_visible(not self._right_visible)
 
     def _set_right_visible(self, visible: bool, *, auto: bool = False) -> None:
+        """流水线右侧抽屉（日志 / 本次 / 活动）的展开与收起。"""
         visible = bool(visible)
         if not auto:
             self._panel_auto = False
-        if visible == getattr(self, "_right_visible", True):
-            self.panel_link.configure(
-                text="隐藏指标" if visible else "显示指标"
-            )
-            return
-        self._right_visible = visible
-        if visible:
-            self._right_panel.grid(row=0, column=1, sticky="nsew")
-            self._content.columnconfigure(1, minsize=330)
-        else:
-            self._right_panel.grid_remove()
-            self._content.columnconfigure(1, minsize=0)
-        self.panel_link.configure(
-            text="隐藏指标" if visible else "显示指标"
-        )
+        if visible != getattr(self, "_right_visible", True):
+            self._right_visible = visible
+            if visible:
+                self._drawer.grid()
+                self._slide_drawer_in()
+            else:
+                self._drawer.grid_remove()
+            self.root.after_idle(lambda: self._draw_pipeline(grid=True))
+        text = "收起抽屉" if visible else "展开抽屉"
+        self.panel_link.configure(text="隐藏抽屉" if visible else "显示抽屉")
+        link = getattr(self, "_pipe_drawer_link", None)
+        if link is not None:
+            link.configure(text=text)
 
     def _toggle_ui_mode(self) -> None:
         """在「简单自动」和「详细」之间切换，并记住选择。"""
@@ -980,11 +1027,13 @@ class CrawlerApp(
             # 简单模式没有高级参数，分隔线也一起收起，给日志和预览让高度
             self._param_hairline.pack_forget()
             if not self._smart_row.winfo_manager():
-                self._smart_row.pack(fill="x", pady=(0, 4), after=self.site_combo)
+                self._smart_row.pack(fill="x", pady=(4, 2), after=self.site_combo)
+            self._smart_example.pack(side="right")
             if self._current_site() is None:
                 self.hero_context_var.set("选站点 → 点开始抓取")
         else:
             self._smart_row.pack_forget()
+            self._smart_example.pack_forget()
             self._site_chips.pack(side="left", padx=(14, 0))
             self._task_links.pack(side="right")
             self._hint_links.pack(side="right")
@@ -1002,9 +1051,9 @@ class CrawlerApp(
         self._update_budget()
         if hasattr(self, "preview"):
             self.preview.set_empty_hint(
-                "还没有数据 · 点「开始抓取」"
+                "还没有数据 · 点「开始抓取」后，写入的条目会实时出现在这里"
                 if simple
-                else "还没有数据 · 点「开始抓取」或用「试跑示例」"
+                else "还没有数据 · 点「开始抓取」或「试跑示例」，写入的条目会实时出现在这里"
             )
         if not self._history and hasattr(self, "_idle_step_labels"):
             self._apply_idle_copy()
@@ -1040,7 +1089,7 @@ class CrawlerApp(
         token = self._check_token
         self._check_running = True
         self._set_check_buttons(cancel=True)
-        self._append(f"检查选择器：{site.describe()} → {site.start_urls[0]}")
+        self._append(f"检查选择器：{site.describe()} → {site.entry_url}")
         self._set_status("检查选择器…", ACCENT)
         if not self._ambient_paused:
             self.status_pulse.start()
@@ -1235,7 +1284,7 @@ class CrawlerApp(
             )
 
         # 一键抓用识别时填的页数与默认顺序并发，不沿用上一次详细模式参数
-        self.max_pages_var.set(str(site.max_pages))
+        self.max_pages_var.set(str(site.page_limit))
         self.limit_var.set("0")
         self.delay_var.set(f"{site.delay:g}")
         self.concurrency_var.set("1")
@@ -1254,7 +1303,7 @@ class CrawlerApp(
             open_yaml=self._open_config,
         )
 
-    def _open_editor(self) -> None:
+    def _open_editor(self, focus: Optional[str] = None) -> None:
         if self.worker is not None and self.worker.is_alive():
             messagebox.showinfo("提示", "抓取进行中，请先停止再编辑站点。")
             return
@@ -1272,6 +1321,7 @@ class CrawlerApp(
             lambda k: self._reload_after_editor(k, created=False),
             edit_key=key,
             open_yaml=self._open_config,
+            focus=focus,
         )
 
     def _quick_demo(self) -> None:
@@ -1362,11 +1412,6 @@ class CrawlerApp(
         per_page = elapsed / pages
         return max(0.0, per_page * (self._max_pages_run - pages))
 
-    def _build_right(self, parent: tk.Frame) -> None:
-        self._build_stats_card(parent)
-        self._build_recent_card(parent)
-        self._build_login_card(parent)
-
     def _build_login_card(self, parent: tk.Frame) -> None:
         """登录态看板：状态、有效期与登录 / 刷新 / 清除入口。"""
         card_frame = tk.Frame(
@@ -1412,11 +1457,13 @@ class CrawlerApp(
         if status is None:
             return
         site = self._current_site()
+        self._pipe_logged_in = False
         if site is None:
             status.set("未登录")
             self._login_detail_var.set("先选择一个站点")
             return
         state = self._login_state_for(site)
+        self._pipe_logged_in = bool(state)
         if not state:
             status.set("未登录")
             self._login_detail_var.set("需登录的站点点「登录」")
@@ -1578,6 +1625,8 @@ class CrawlerApp(
         for child in box.winfo_children():
             child.destroy()
         entries = list(getattr(self, "_history", []))[:3]
+        if hasattr(self, "_trend_canvas"):
+            self._refresh_monitor()
         if not entries:
             tk.Label(
                 box, text="还没有运行记录", font=FONT_SMALL, fg=FAINT, bg=CARD,
@@ -1625,7 +1674,7 @@ class CrawlerApp(
             highlightthickness=0, bd=0,
         )
         cut.place(relx=1.0, y=3, anchor="ne")
-        cut.create_polygon(0, 0, 18, 0, 18, 18, fill=BG, outline="")
+        cut.create_polygon(0, 0, 18, 0, 18, 18, fill=CARD, outline="")
         cut.create_line(0, 0, 18, 18, fill=BORDER)
 
         inner = tk.Frame(card_frame, bg=CARD)
@@ -1637,8 +1686,8 @@ class CrawlerApp(
             head, text="本次运行", font=FONT_SECTION, fg=TEXT, bg=CARD
         ).pack(side="left")
         tk.Label(
-            head, text="METRICS 01", font=FONT_CODE, fg=FAINT, bg=CARD
-        ).pack(side="left", padx=(8, 0), pady=(2, 0))
+            head, text="METRICS 01", font=FONT_KICKER, fg=FAINT, bg=CARD
+        ).pack(side="left", padx=(10, 0), pady=(3, 0))
 
         hero_box = tk.Frame(head, bg=CARD)
         hero_box.pack(side="right")
@@ -1720,7 +1769,7 @@ class CrawlerApp(
             fg=MUTED, bg=CARD,
         ).pack(side="left")
         tk.Label(
-            comp_head, text="FLOW", font=FONT_CODE,
+            comp_head, text="FLOW", font=FONT_KICKER,
             fg=MUTED, bg=CARD,
         ).pack(side="left", padx=(6, 0), pady=(1, 0))
         self.composition = CompositionChart(
@@ -1778,7 +1827,7 @@ class CrawlerApp(
         self._stats_idle = tk.Frame(inner, bg=CARD)
         self._stats_idle.pack(fill="x", pady=(2, 0))
         tk.Label(
-            self._stats_idle, text="READY", font=FONT_CODE,
+            self._stats_idle, text="READY", font=FONT_KICKER,
             fg=FAINT, bg=CARD, anchor="w",
         ).pack(fill="x", pady=(0, 4))
         self.idle_title_var = tk.StringVar(value="等待第一轮运行")
@@ -1806,7 +1855,7 @@ class CrawlerApp(
             row = tk.Frame(steps, bg=CARD)
             row.pack(fill="x", pady=(0, 4))
             tk.Label(
-                row, text=f"{index + 1:02d}", font=FONT_CODE, fg=FAINT,
+                row, text=f"{index + 1:02d}", font=FONT_KICKER, fg=FAINT,
                 bg=CARD, width=3, anchor="w",
             ).pack(side="left")
             label = tk.Label(
@@ -1902,7 +1951,8 @@ class CrawlerApp(
             self._toast(f"配置里已经没有站点 {key}", WARN)
             return
         self._reload_sites(select=key)
-        if entry.get("max_pages"):
+        site = self._current_site()
+        if entry.get("max_pages") and site is not None and site.sitemap is None:
             self.max_pages_var.set(str(entry["max_pages"]))
         if entry.get("limit"):
             self.limit_var.set(str(entry["limit"]))
@@ -1945,7 +1995,10 @@ class CrawlerApp(
             "<?>",
             self._handle_help_key,
         )
-        for index, key in enumerate(("collect", "site", "log", "result"), start=1):
+        # Ctrl+1–4 保持原来的四个视图，流水线是新增的 Ctrl+5
+        for index, key in enumerate(
+            ("collect", "site", "log", "result", "flow"), start=1
+        ):
             self.root.bind(
                 f"<Control-Key-{index}>",
                 lambda _event, k=key: (self._switch_view(k), "break")[1],
@@ -1975,8 +2028,8 @@ class CrawlerApp(
         return "break"
 
     def _focus_log_search(self) -> None:
-        if getattr(self, "_view", "") not in ("collect", "log"):
-            self._switch_view("collect")
+        if getattr(self, "_view", "") not in ("log", "result") and not self._drawer_log_visible():
+            self._switch_view("log")
         entry = getattr(self, "_log_search_entry", None)
         if entry is not None:
             entry.focus_set()
@@ -2007,7 +2060,7 @@ class CrawlerApp(
             0, (self.root.winfo_height() - height) // 3
         )
         win.geometry(f"{width}x{height}+{x}+{y}")
-        apply_dark_titlebar(win)
+        style_window(win)
 
         def close() -> None:
             self._shortcut_win = None
@@ -2016,7 +2069,7 @@ class CrawlerApp(
         win.protocol("WM_DELETE_WINDOW", close)
         win.bind("<Escape>", lambda _e: close())
 
-        outer = tk.Frame(win, bg=BG, padx=16, pady=16)
+        outer = tk.Frame(win, bg=BG, padx=DIALOG_X, pady=DIALOG_Y)
         outer.pack(fill="both", expand=True)
         panel = card(outer)
         panel.pack(fill="both", expand=True)
@@ -2032,6 +2085,7 @@ class CrawlerApp(
             ("Esc", "停止抓取（输入框内只清空输入）"),
             ("Ctrl+K", "命令面板"),
             ("Ctrl+1–4", "切换采集 / 站点 / 日志 / 结果"),
+            ("Ctrl+5", "打开流水线画布"),
             ("Ctrl+F", "聚焦日志搜索"),
             ("Ctrl+O", "打开输出目录"),
             ("Ctrl+,", "打开设置"),
@@ -2129,8 +2183,8 @@ class CrawlerApp(
                 self._quick_json_demo,
             ),
             Command(
-                "显示 / 隐藏指标",
-                "收起或展开右侧运行明细",
+                "显示 / 隐藏抽屉",
+                "收起或展开流水线右侧的日志、本次明细与活动",
                 self._toggle_right_panel,
             ),
             Command("快捷键帮助", "查看 F5 / Ctrl+K 等按键说明", self._open_shortcuts, "?"),
@@ -2140,10 +2194,11 @@ class CrawlerApp(
             Command("清空日志", "清空运行日志缓冲区", self._clear_log),
             Command("复制日志", "把当前日志复制到剪贴板", self._copy_log),
             Command("设置", "网络、主题、动效与更新检查", self._open_settings),
-            Command("采集视图", "回到任务、日志、结果工作台", lambda: self._switch_view("collect"), "Ctrl+1"),
+            Command("采集视图", "回到任务与运行概览", lambda: self._switch_view("collect"), "Ctrl+1"),
             Command("站点视图", "查看当前站点配置表与历史", lambda: self._switch_view("site"), "Ctrl+2"),
             Command("日志视图", "全屏查看运行日志", lambda: self._switch_view("log"), "Ctrl+3"),
-            Command("结果视图", "全屏查看实时结果表格", lambda: self._switch_view("result"), "Ctrl+4"),
+            Command("结果视图", "实时结果表格，上方带日志与可拖动分隔条", lambda: self._switch_view("result"), "Ctrl+4"),
+            Command("流水线视图", "站点 → 列表 → 详情 → 落盘画布与抽屉", lambda: self._switch_view("flow"), "Ctrl+5"),
         ]
         self._palette = CommandPalette(
             self.root, commands, on_close=self._on_palette_closed
@@ -2341,6 +2396,8 @@ class CrawlerApp(
                 concurrency = 1
             concurrency_text = f" · 并发 {concurrency}" if concurrency > 1 else ""
             format_text = self._format_text()
+        if site is not None and site.sitemap is not None:
+            pages = site.page_limit
         pages_text = f"{pages} 页" if pages > 0 else "页数待填"
         limit_text = "不限条" if limit <= 0 else f"{limit} 条"
         var.set(
@@ -2361,6 +2418,8 @@ class CrawlerApp(
             except ValueError:
                 cap = 0
             format_text = self._format_text()
+        if site is not None and site.sitemap is not None:
+            cap = site.page_limit
         notes = [
             f"{len(site.field_names)} 字段" if site else "未选择",
             f"上限 {cap} 页" if cap > 0 else "页数待填",
@@ -2516,9 +2575,10 @@ class CrawlerApp(
         if site is None:
             return
         # 切站点时把参数重置为配置里的默认值，避免沿用上一个站点的设置
-        self.max_pages_var.set(str(site.max_pages))
+        self.pages_spin.configure(state="disabled" if site.sitemap is not None else "normal")
+        self.max_pages_var.set(str(site.page_limit))
         self.delay_var.set(f"{site.delay:g}")
-        self.site_url_var.set(site.start_urls[0])
+        self.site_url_var.set(site.sitemap.url if site.sitemap is not None else site.entry_url)
         if site.needs_keyword:
             # 需要关键词的站点（搜索类）：显示输入框，并提示占位符会被替换
             if not self._keyword_row.winfo_manager():
@@ -2529,8 +2589,9 @@ class CrawlerApp(
         self._rebuild_vars(site)
         self._refresh_login_card()
         self.site_out_var.set(site.output)
+        page_limit = f"Sitemap 最多 {site.page_limit} 页" if site.sitemap is not None else f"最多 {site.page_limit} 页"
         self.site_limits_var.set(
-            f"最多 {site.max_pages} 页 · 间隔 {site.delay:g}s · "
+            f"{page_limit} · 间隔 {site.delay:g}s · "
             f"抖动 {site.jitter:g}s · robots {'开' if site.respect_robots else '关'}"
         )
         self.footer_site_var.set(f"站点 {site.key}")
@@ -2563,6 +2624,7 @@ class CrawlerApp(
         self._refresh_site_table(site)
         self.phase_rail.reset(site=site.key, notes=self._phase_notes("idle"))
         self._reset_hero_flow()
+        self._sync_pipeline_site()
         if not self._simple_mode:
             # 简单模式参数框是隐藏的，不去校验旧值，避免凭空冒出红字
             self._validate_params(quiet=True)
@@ -3027,7 +3089,7 @@ class CrawlerApp(
             self._queue_keys.clear()
             self._queue_active = False
         site = self._current_site()
-        url = site.start_urls[0] if site and site.start_urls else ""
+        url = site.entry_url if site is not None else ""
         self._page_errors.insert(
             0, {"stage": "run", "url": url, "reason": message}
         )
@@ -3124,6 +3186,8 @@ class CrawlerApp(
             self.reload_btn.configure(state="disabled")
             self._mode_btn.configure(state="disabled")
             self._stats_edge.configure(bg=ACCENT)
+            self._pipe_start_btn.configure(state="disabled", bg=ACTION_DISABLED)
+            self._pipe_stop_btn.configure(state="normal")
             self._show_stats_body()
             self.status_pulse.start()
             # 参数区收起，换成一到两行的运行状态；空间让给日志和结果
@@ -3148,6 +3212,8 @@ class CrawlerApp(
             self.reload_btn.configure(state="normal")
             self._mode_btn.configure(state="normal")
             self._stats_edge.configure(bg=BORDER_STRONG)
+            self._pipe_start_btn.configure(state="normal", bg=ACTION)
+            self._pipe_stop_btn.configure(state="disabled")
             self.status_pulse.stop()
             self._run_band.pack_forget()
             self._task_form.pack(fill="x", before=self._task_actions)
@@ -3344,7 +3410,7 @@ def main(
     _enable_dpi_awareness()
     root = tk.Tk()
     root.withdraw()
-    apply_dark_titlebar(root)
+    style_window(root)
     try:
         root.attributes("-alpha", 0.0)
     except tk.TclError:

@@ -210,7 +210,7 @@ python -m venv .venv
 
 - Python 3.9+ 可用，本存档在 Python @PY@ 上验证；
 - 开发工具（ruff / pillow / pyinstaller）：`pip install -r requirements-dev.txt`；
-- 单元测试 673 个，全部离线：`python -m unittest discover -s tests -t . -v`。
+- 单元测试 679 个，全部离线：`python -m unittest discover -s tests -t . -v`。
 
 ## 4. 目录里有什么
 
@@ -219,7 +219,7 @@ python -m venv .venv
 | `WebCrawler\\` | **可直接运行的成品**：exe + 配置 + 素材 + 精简文档 | 想只留源码可以删 |
 | `crawler\\` | 内核与界面源码（config / fetcher / parser / spider / pipeline / ui\\） | 不能 |
 | `config\\sites.yaml` | 12 个预设站点，主要改这里 | 不能 |
-| `tests\\` | 673 个离线测试（含本地 HTTP 端到端） | 不用改可删，但建议留着 |
+| `tests\\` | 679 个离线测试（含本地 HTTP 端到端） | 不用改可删，但建议留着 |
 | `assets\\` | 图标、吉祥物、主题素材、离线示例页、8 个站点模板 | 不能（打包与模板要用） |
 | `docs\\` | 界面截图、技术说明 docx、待解决问题清单 docx、体检报告 | 建议留 |
 | `design\\` | 设计素材：立绘原图与早期版式草图（平时不进仓库、不打包） | 可以删 |
@@ -258,7 +258,7 @@ python -m venv .venv
 ## 7. 校验与验证状态
 
 - 版本：@VERSION@（`crawler/__init__.py` 的 `__version__`、`version_gui.txt`、`installer.iss` 三处一致）；
-- 673 个离线测试通过，ruff 全绿，系统体检 45 项（43 项通过 + 2 个外网预设因本地 DNS 跳过）；
+- 679 个离线测试通过，Ruff、模板校验和 12 个站点的配置体检通过；
 - 打包版 `--smoke` 退出码 0，`--cli --version` 输出 `@VERSION@`；
 - 成品 `WebCrawler\\WebCrawler.exe`：@EXE_SIZE@
   SHA256 `@EXE_HASH@`
@@ -360,7 +360,7 @@ python launcher_gui.py
 - 新能力升 MINOR，修复升 PATCH，不兼容才升 MAJOR；
 - 每版同步六处：`crawler/__init__.py` 的 `__version__`、`version_gui.txt`、`installer.iss`、
   README 徽章与测试数、`CHANGELOG.md`、`DEVLOG.md` 的 §1 基线；
-- 打 `v*` tag 会触发 GitHub Actions 打包 exe 并发 Release；日常推送触发 CI（ruff + 673 测试 + 模板校验）。
+- 打 `v*` tag 会触发 GitHub Actions 打包 exe 并发 Release；日常推送触发 CI（ruff + 679 测试 + 模板校验）。
 
 ### 11.4 接手建议（谁继续做）
 

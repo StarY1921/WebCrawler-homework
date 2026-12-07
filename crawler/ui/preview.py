@@ -23,17 +23,23 @@ from .theme import (
     BORDER,
     CARD,
     CARD_X,
+    CARD_Y,
     FAINT,
     FONT_MONO,
+    FONT_SECTION,
     FONT_SMALL,
+    FONT_SUBTITLE,
     INPUT_BG,
-    MUTED,
     PREVIEW_FLASH,
     PREVIEW_ODD,
     TEXT,
+    DIALOG_X,
+    DIALOG_Y,
+    style_window,
 )
 from .widgets import (
     bind_row_feedback,
+    card,
     ghost_button,
     link_button,
     scrollbar,
@@ -164,7 +170,7 @@ class ResultPreview(tk.Frame):
         self._follow = True     # 用户手动往上滚之前，新行一直跟着显示
 
         header = tk.Frame(self, bg=CARD)
-        header.pack(fill="x", padx=CARD_X, pady=(6, 6))
+        header.pack(fill="x", padx=CARD_X, pady=(14, 10))
         section_label(header, "结果预览", "PREVIEW").pack(side="left")
 
         self._note_var = tk.StringVar(value="")
@@ -191,7 +197,7 @@ class ResultPreview(tk.Frame):
         self._filter_var.trace_add("write", lambda *_: self._schedule_render())
 
         body = tk.Frame(self, bg=CARD)
-        body.pack(fill="both", expand=True)
+        body.pack(fill="both", expand=True, padx=CARD_X, pady=(0, CARD_Y))
         body.columnconfigure(0, weight=1)
         body.rowconfigure(0, weight=1)
 
@@ -233,24 +239,68 @@ class ResultPreview(tk.Frame):
         self._menu.add_command(label="复制整行", command=self.copy_row)
         self._menu.add_command(label="复制该单元格", command=self.copy_cell)
 
-        self._hint = tk.Label(
-            body,
-            text=self._empty_hint,
-            font=FONT_SMALL,
-            fg=MUTED,
-            bg=CARD,
+        # 空态：隐藏空表头，在预览卡中部放与右侧「等待第一轮运行」同级的文案。
+        # 用 grid 居中，不用 place：父级尚未完成布局时，place 容易把内容裁成一条缝。
+        self._empty = tk.Frame(body, bg=CARD)
+        self._empty.columnconfigure(0, weight=1)
+        self._empty.rowconfigure(0, weight=1)
+        empty_inner = tk.Frame(self._empty, bg=CARD)
+        empty_inner.grid(row=0, column=0)
+        accent = tk.Frame(empty_inner, bg=BORDER, width=1)
+        accent.grid(row=0, column=0, rowspan=2, sticky="ns", padx=(0, 14), pady=2)
+        accent.grid_propagate(False)
+        self._empty_accent = accent
+        self._empty_title = tk.Label(
+            empty_inner, text="", font=FONT_SECTION, fg=TEXT, bg=CARD,
+            anchor="w", justify="left",
         )
-        self._fit_hint()
-        self.tree.bind("<Configure>", lambda _e: self._fit_hint(), add="+")
+        self._empty_title.grid(row=0, column=1, sticky="sw")
+        self._empty_sub = tk.Label(
+            empty_inner, text="", font=FONT_SUBTITLE, fg=FAINT, bg=CARD,
+            anchor="w", justify="left", wraplength=560,
+        )
+        self._empty_sub.grid(row=1, column=1, sticky="nw", pady=(6, 0))
+        # 兼容旧代码里对 _hint 的引用，实际文案走空态面板
+        self._hint = self._empty_title
+        self._sync_empty()
 
-    def _fit_hint(self) -> None:
-        """空态提示贴在表格底部；高度不足时干脆不画，避免压住表头。"""
-        if not hasattr(self, "_hint"):
+    def _hint_parts(self, text: str) -> tuple[str, str]:
+        raw = (text or "").strip()
+        if " · " in raw:
+            title, sub = raw.split(" · ", 1)
+            return title, sub
+        return raw, ""
+
+    def _show_table(self) -> None:
+        self._empty.grid_remove()
+        self.tree.grid(row=0, column=0, sticky="nsew")
+        self._vsb.grid(row=0, column=1, sticky="ns")
+        self._hsb.grid(row=1, column=0, sticky="ew")
+
+    def _show_empty(self) -> None:
+        # ttk.Treeview 是原生控件，不能用 Frame 叠上去，否则空态文字会被表头盖住。
+        self.tree.grid_remove()
+        self._vsb.grid_remove()
+        self._hsb.grid_remove()
+        self._empty.grid(row=0, column=0, sticky="nsew", columnspan=2)
+
+    def _sync_empty(self, text: Optional[str] = None) -> None:
+        """有数据时只显示表格；无数据时换成居中空态，不露出空表头。"""
+        if not hasattr(self, "_empty"):
             return
-        if self.tree.get_children() or self.tree.winfo_height() < 46:
-            self._hint.place_forget()
+        if self.tree.get_children():
+            self._show_table()
             return
-        self._hint.place(relx=0.5, rely=1.0, y=-6, anchor="s")
+        title, sub = self._hint_parts(text or self._empty_hint)
+        if self._filter_var.get().strip():
+            title, sub = "没有匹配的记录", "换个关键字再试试"
+        self._empty_title.configure(text=title)
+        self._empty_sub.configure(text=sub)
+        if sub:
+            self._empty_sub.grid()
+        else:
+            self._empty_sub.grid_remove()
+        self._show_empty()
 
     # ------------------------------------------------------------------
     # 对外接口
@@ -397,8 +447,7 @@ class ResultPreview(tk.Frame):
         self._filter_var.set("")
         self._update_note()
         # 没有指定文案时回到默认空状态，避免清空后残留上次的失败/抓取提示
-        self._hint.configure(text=hint or self._empty_hint)
-        self._fit_hint()
+        self._sync_empty(hint or self._empty_hint)
         self._refresh_headings()
 
     def add(self, item: dict) -> None:
@@ -437,7 +486,7 @@ class ResultPreview(tk.Frame):
             if self._follow:
                 self.tree.yview_moveto(1.0)
         if first_row and self._items:
-            self._hint.place_forget()
+            self._sync_empty()
         self._update_note()
 
     # ------------------------------------------------------------------
@@ -483,8 +532,7 @@ class ResultPreview(tk.Frame):
         """切换界面模式时更新「还没有数据」的默认提示。"""
         self._empty_hint = hint
         if not self.tree.get_children() and not self._filter_var.get():
-            self._hint.configure(text=hint)
-            self._fit_hint()
+            self._sync_empty(hint)
 
     def _render(self) -> None:
         self._render_job = None
@@ -499,16 +547,13 @@ class ResultPreview(tk.Frame):
         self._update_note()
 
         if self.tree.get_children():
-            self._hint.place_forget()
+            self._sync_empty()
         else:
-            self._hint.configure(
-                text=(
-                    "没有匹配的记录，换个关键字试试"
-                    if self._filter_var.get()
-                    else self._empty_hint
-                )
+            self._sync_empty(
+                "没有匹配的记录 · 换个关键字再试试"
+                if self._filter_var.get()
+                else self._empty_hint
             )
-            self._fit_hint()
 
     def _on_scroll(self, *args) -> None:
         """滚动条：用户往上拖就暂停跟随，拖回底部再继续跟随。"""
@@ -533,7 +578,7 @@ class ResultPreview(tk.Frame):
         if fresh:
             self._mark_fresh(iid, base)
         if len(self._items) == 1:
-            self._hint.place_forget()
+            self._sync_empty()
         if fresh and self._follow:
             self.tree.yview_moveto(1.0)
         return iid
@@ -688,12 +733,11 @@ class SourceDetailDialog(tk.Toplevel):
         self.geometry("660x460")
         self.minsize(520, 360)
         self.transient(master)
+        style_window(self)
 
-        outer = tk.Frame(self, bg=BG, padx=18, pady=16)
+        outer = tk.Frame(self, bg=BG, padx=DIALOG_X, pady=DIALOG_Y)
         outer.pack(fill="both", expand=True)
-        wrap = tk.Frame(
-            outer, bg=CARD, highlightbackground=BORDER, highlightthickness=1
-        )
+        wrap = card(outer)
         wrap.pack(fill="both", expand=True)
 
         header = tk.Frame(wrap, bg=CARD)

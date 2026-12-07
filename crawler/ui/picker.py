@@ -20,11 +20,48 @@ from tkinter import messagebox
 from typing import Callable
 
 from ..cdp import BrowserError, BrowserTimeout, CDPBrowser
-from .theme import BG, CARD, FAINT, FONT_MONO, FONT_SMALL, GAP, MUTED, TEXT
+from .theme import (
+    ACCENT,
+    BG,
+    BORDER_SOFT,
+    CARD,
+    DIALOG_X,
+    DIALOG_Y,
+    FAINT,
+    FAMILY,
+    FONT_MONO,
+    FONT_SMALL,
+    GAP,
+    MONO,
+    MUTED,
+    TEXT,
+    style_window,
+)
 from .widgets import card, primary_button, secondary_button, section_label
 from .motion import animate_window
 
 DEFAULT_TIMEOUT = 900.0  # 点选窗口最长挂 15 分钟，避免忘关后浏览器一直占着
+
+def _rgba(color: str, alpha: float) -> str:
+    raw = color.lstrip("#")
+    red, green, blue = (int(raw[index:index + 2], 16) for index in (0, 2, 4))
+    return "rgba(%d,%d,%d,%s)" % (red, green, blue, alpha)
+
+
+def _themed_picker_js(source: str) -> str:
+    """把点选脚本里的主题占位符换成当前进程的色值与字体。"""
+    return (
+        source.replace("__THEME_BG__", BG)
+        .replace("__THEME_TEXT__", TEXT)
+        .replace("__THEME_ACCENT__", ACCENT)
+        .replace("__THEME_ACCENT_SOFT__", _rgba(ACCENT, 0.12))
+        .replace("__THEME_CARD__", CARD)
+        .replace("__THEME_BORDER__", BORDER_SOFT)
+        .replace("__THEME_FAMILY__", FAMILY)
+        .replace("__THEME_MONO__", MONO)
+    )
+
+
 
 PICKER_JS = r"""
 (function () {
@@ -171,16 +208,16 @@ PICKER_JS = r"""
   }
 
   var style = document.createElement('style');
-  // 配色跟界面主题保持一致：石墨底、酸柠檬信息色、直角描边
+  // 配色跟界面主题保持一致：石墨底、酸柠檬信息色；色值在注入前替换
   style.textContent = [
     '#__crawler_pick_bar{position:fixed;left:0;right:0;top:0;z-index:2147483647;',
-    'background:#0A0B09;color:#F2F3EB;font:13px/1.7 "Noto Sans SC",system-ui,sans-serif;',
-    'padding:7px 14px;border-bottom:1px solid #D9F24B;pointer-events:none;}',
-    '#__crawler_pick_bar b{color:#D9F24B;margin-right:10px;letter-spacing:.08em;}',
-    '#__crawler_pick_box{position:fixed;z-index:2147483646;border:1px solid #D9F24B;',
-    'background:rgba(217,242,75,.12);pointer-events:none;display:none;}',
-    '#__crawler_pick_tip{position:fixed;z-index:2147483647;background:#141512;color:#F2F3EB;',
-    'border:1px solid #3A3C34;font:12px/1.5 "Cascadia Code",Consolas,monospace;padding:3px 8px;',
+    'background:__THEME_BG__;color:__THEME_TEXT__;font:13px/1.7 "__THEME_FAMILY__",system-ui,sans-serif;',
+    'padding:7px 14px;border-bottom:1px solid __THEME_ACCENT__;pointer-events:none;}',
+    '#__crawler_pick_bar b{color:__THEME_ACCENT__;margin-right:10px;letter-spacing:.08em;}',
+    '#__crawler_pick_box{position:fixed;z-index:2147483646;border:1px solid __THEME_ACCENT__;',
+    'background:__THEME_ACCENT_SOFT__;pointer-events:none;display:none;}',
+    '#__crawler_pick_tip{position:fixed;z-index:2147483647;background:__THEME_CARD__;color:__THEME_TEXT__;',
+    'border:1px solid __THEME_BORDER__;font:12px/1.5 "__THEME_MONO__",Consolas,monospace;padding:3px 8px;',
     'pointer-events:none;display:none;max-width:60vw;overflow:hidden;',
     'text-overflow:ellipsis;white-space:nowrap;}'
   ].join('');
@@ -330,8 +367,10 @@ def run_picker(
         browser.session.on("Runtime.bindingCalled", on_binding)
         browser.add_binding("__crawlerPick")
         browser.add_init_script(
-            PICKER_JS.replace("__CONTAINER__", json.dumps(container or "")).replace(
-                "__MODE__", json.dumps(mode)
+            _themed_picker_js(
+                PICKER_JS.replace("__CONTAINER__", json.dumps(container or "")).replace(
+                    "__MODE__", json.dumps(mode)
+                )
             )
         )
 
@@ -393,9 +432,10 @@ class PickerDialog(tk.Toplevel):
         self.resizable(False, False)
         self.transient(master.winfo_toplevel())
         self.grab_set()
+        style_window(self)
 
         outer = tk.Frame(self, bg=BG)
-        outer.pack(fill="both", expand=True, padx=16, pady=(12, 14))
+        outer.pack(fill="both", expand=True, padx=DIALOG_X, pady=DIALOG_Y)
 
         wrap = card(outer)
         wrap.pack(fill="both", expand=True)

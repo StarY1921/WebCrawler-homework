@@ -26,6 +26,9 @@ from .theme import (
     INPUT_BG,
     MUTED,
     TEXT,
+    DIALOG_X,
+    DIALOG_Y,
+    style_window,
 )
 from .widgets import (
     card,
@@ -105,6 +108,7 @@ class SchedulerDialog(tk.Toplevel):
         self.geometry("840x840")
         self.minsize(780, 760)
         self.transient(master.winfo_toplevel())
+        style_window(self)
         self._sites = sites
         self._tasks: List[Dict[str, Any]] = [dict(item) for item in tasks]
         self._on_save = on_save
@@ -116,7 +120,7 @@ class SchedulerDialog(tk.Toplevel):
         self._task_extras = task_extras
         self._current: Optional[int] = None
 
-        outer = tk.Frame(self, bg=BG, padx=16, pady=14)
+        outer = tk.Frame(self, bg=BG, padx=DIALOG_X, pady=DIALOG_Y)
         outer.pack(fill="both", expand=True)
         wrap = card(outer)
         wrap.pack(fill="both", expand=True)
@@ -478,7 +482,7 @@ class SchedulerDialog(tk.Toplevel):
         if site is None:
             return
         if not self._pages_var.get().strip():
-            self._pages_var.set(str(site.max_pages))
+            self._pages_var.set(str(site.page_limit))
         self._name_var.set(f"{site_key} 定时任务")
 
     def _selected_site_key(self) -> str:
@@ -494,7 +498,7 @@ class SchedulerDialog(tk.Toplevel):
         self._site_var.set(f"{default_key} — {site.name}" if site else "")
         self._kind_var.set("抓取")
         self._keyword_var.set("")
-        self._pages_var.set(str(site.max_pages) if site else "1")
+        self._pages_var.set(str(site.page_limit) if site else "1")
         self._concurrency_var.set("1")
         self._out_var.set("")
         self._format_var.set("CSV+JSONL")

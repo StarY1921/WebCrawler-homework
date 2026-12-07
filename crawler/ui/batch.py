@@ -19,6 +19,9 @@ from .theme import (
     INPUT_BG,
     MUTED,
     TEXT,
+    DIALOG_X,
+    DIALOG_Y,
+    style_window,
 )
 from .widgets import (
     card,
@@ -46,10 +49,11 @@ class BatchQueueDialog(tk.Toplevel):
         self.geometry("480x560")
         self.minsize(420, 420)
         self.transient(master.winfo_toplevel())
+        style_window(self)
         self._on_start = on_start
         self._vars: dict[str, tk.BooleanVar] = {}
 
-        outer = tk.Frame(self, bg=BG, padx=18, pady=16)
+        outer = tk.Frame(self, bg=BG, padx=DIALOG_X, pady=DIALOG_Y)
         outer.pack(fill="both", expand=True)
         wrap = card(outer)
         wrap.pack(fill="both", expand=True)

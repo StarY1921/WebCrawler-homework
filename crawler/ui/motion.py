@@ -98,6 +98,13 @@ def ease_out_quad(t: float) -> float:
     return 1 - (1 - t) ** 2
 
 
+def ease_out_expo(t: float) -> float:
+    """更利落的收尾，适合光线扫过、描边生长这类短动作。"""
+    if t >= 1.0:
+        return 1.0
+    return 1 - pow(2, -10 * t)
+
+
 # ---------------------------------------------------------------------------
 # 补间
 # ---------------------------------------------------------------------------
@@ -125,9 +132,12 @@ class Tween:
         on_frame: Callable[[float], None],
         ease: Callable[[float], float] = ease_out,
         on_done: Optional[Callable[[], None]] = None,
+        *,
+        frame_ms: int = FRAME_MS,
     ) -> None:
         self.widget = widget
         self.duration = max(0, int(duration))
+        self.frame_ms = max(1, int(frame_ms))
         self.on_frame = on_frame
         self.ease = ease
         self.on_done = on_done
@@ -135,6 +145,7 @@ class Tween:
         self._start_at = 0.0
 
     def start(self) -> None:
+        self.cancel()
         if REDUCED_MOTION or self.duration <= 0:
             try:
                 self.on_frame(1.0)
@@ -168,7 +179,8 @@ class Tween:
             if self.on_done is not None:
                 self.on_done()
             return
-        self._job = self.widget.after(FRAME_MS, self._tick)
+        remaining = math.ceil(self.duration - elapsed)
+        self._job = self.widget.after(min(self.frame_ms, remaining), self._tick)
 
 
 def animate(

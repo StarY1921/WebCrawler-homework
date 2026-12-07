@@ -27,6 +27,9 @@ MAX_SCHEDULED_TASKS = 20
 SCHEDULE_FREQUENCIES = ("daily", "weekly", "monthly", "hourly")
 THEMES = ("orbital", "steel")
 MOTIONS = ("auto", "on", "off")
+# 新增动效的强度与页面底板样式（界面本地偏好，改完立即生效）
+EFFECT_LEVELS = ("off", "simple", "rich")
+BACKGROUND_STYLES = ("plain", "grid", "orbit")
 
 # 只接受 "1280x900" 或 "1280x900+120+60"，防止把任意字符串塞进 Tk 的 geometry
 GEOMETRY_RE = re.compile(r"^\d{2,5}x\d{2,5}(?:[+-]\d{1,5}[+-]\d{1,5})?$")
@@ -62,6 +65,8 @@ class Settings:
     # 界面偏好：下次启动生效
     theme: str = "orbital"
     motion: str = "auto"
+    effects: str = "simple"
+    background: str = "grid"
     ui_scale: float = 1.0
     font_weight: str = "normal"
     # 网络覆盖：只影响抓取，不改写 sites.yaml
@@ -92,6 +97,9 @@ class Settings:
     # 本地 HTTP API：随程序启动、只监听 127.0.0.1
     api_enabled: bool = False
     api_port: int = 8799
+    # 流水线画布：每个站点拖动过的卡片位置，站点键 -> 四张卡的 (dx, dy)，
+    # 按画布宽高取比例，窗口缩放后位置仍然合理。只属于界面，不进 sites.yaml。
+    pipeline_layout: Dict[str, List[float]] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -110,6 +118,8 @@ class Settings:
             "preview_widths": dict(self.preview_widths),
             "theme": self.theme,
             "motion": self.motion,
+            "effects": self.effects,
+            "background": self.background,
             "ui_scale": self.ui_scale,
             "font_weight": self.font_weight,
             "proxy": self.proxy,
@@ -133,6 +143,9 @@ class Settings:
             "history": list(self.history),
             "api_enabled": self.api_enabled,
             "api_port": self.api_port,
+            "pipeline_layout": {
+                key: list(values) for key, values in self.pipeline_layout.items()
+            },
         }
 
     @classmethod
@@ -144,6 +157,8 @@ class Settings:
         geometry = str(raw.get("geometry", "") or "")
         theme = str(raw.get("theme", "") or "")
         motion = str(raw.get("motion", "") or "")
+        effects = str(raw.get("effects", "") or "")
+        background = str(raw.get("background", "") or "")
 
         return cls(
             site=str(raw.get("site", "") or ""),
@@ -161,6 +176,8 @@ class Settings:
             preview_widths=_clean_widths(raw.get("preview_widths")),
             theme=theme if theme in THEMES else "orbital",
             motion=motion if motion in MOTIONS else "auto",
+            effects=effects if effects in EFFECT_LEVELS else "simple",
+            background=background if background in BACKGROUND_STYLES else "grid",
             ui_scale=_clamp_float(raw.get("ui_scale"), default=1.0, low=0.8, high=1.6),
             font_weight=(
                 "bold" if str(raw.get("font_weight", "") or "").lower() == "bold"
@@ -187,6 +204,7 @@ class Settings:
             history=_clean_history(raw.get("history")),
             api_enabled=bool(raw.get("api_enabled", False)),
             api_port=_clamp_int(raw.get("api_port"), default=8799, low=1024, high=65535),
+            pipeline_layout=_clean_layout(raw.get("pipeline_layout")),
         )
 
 
@@ -251,6 +269,30 @@ def _clean_text(value: Any, limit: int = 4000) -> str:
     if not isinstance(value, str):
         return ""
     return value.strip()[:limit]
+
+
+def _clean_layout(value: Any) -> Dict[str, List[float]]:
+    """流水线卡片位置：站点键 -> 8 个比例值（四张卡的 dx, dy），坏数据直接丢。"""
+    if not isinstance(value, dict):
+        return {}
+    cleaned: Dict[str, List[float]] = {}
+    for key, raw in value.items():
+        if not isinstance(key, str) or not key or len(cleaned) >= 200:
+            continue
+        if not isinstance(raw, list) or len(raw) != 8:
+            continue
+        numbers: List[float] = []
+        for item in raw:
+            try:
+                number = float(item)
+            except (TypeError, ValueError):
+                break
+            if number != number:
+                break
+            numbers.append(max(-1.0, min(1.0, round(number, 4))))
+        if len(numbers) == 8 and any(numbers):
+            cleaned[key[:80]] = numbers
+    return cleaned
 
 
 def _clean_agents(value: Any) -> List[str]:

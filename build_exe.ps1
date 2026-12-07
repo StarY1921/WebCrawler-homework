@@ -116,10 +116,13 @@ Copy-Item examples\* "$outDir\examples" -Recurse -Force -ErrorAction Stop
 Copy-Item assets\* "$outDir\assets" -Recurse -Force -ErrorAction Stop
 Copy-Item README.md "$outDir\" -Force -ErrorAction Stop
 Copy-Item CHANGELOG.md "$outDir\" -Force -ErrorAction Stop
-# README 里用 ![](docs/gui.png) 引用了界面截图，随包带一份，避免成品里图片裂开
-if (Test-Path docs\gui.png) {
-    New-Item -ItemType Directory -Force -Path "$outDir\docs" -ErrorAction Stop | Out-Null
-    Copy-Item docs\gui.png "$outDir\docs\" -Force -ErrorAction Stop
+Copy-Item AGENTS.md "$outDir\" -Force -ErrorAction Stop
+# README 引用了 docs/ 下的截图与说明，随包带一份，避免成品里链接裂开
+New-Item -ItemType Directory -Force -Path "$outDir\docs" -ErrorAction Stop | Out-Null
+foreach ($doc in @("gui.png", "维护者手册.md", "配置化网页爬虫-技术说明.docx", "待解决问题清单.docx")) {
+    if (Test-Path (Join-Path "docs" $doc)) {
+        Copy-Item (Join-Path "docs" $doc) "$outDir\docs\" -Force -ErrorAction Stop
+    }
 }
 
 # 再兜一次底：不管构建进程是什么级别，产物都统一成 Medium，

@@ -12,7 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from crawler.config import DetailRule, FieldRule, ListRule, SiteConfig
+from crawler.config import DetailRule, FieldRule, ListRule, SiteConfig, SitemapRule
 from crawler.failures import FailureStore, failure_path
 from crawler.fetcher import FetchError, Fetcher
 from crawler.pipeline import Pipeline
@@ -257,6 +257,30 @@ class RetryListTest(unittest.TestCase):
             result = retry_all_failures(self.site, fetcher, self.store)
         self.assertEqual(result.ok, 1)
         self.assertEqual(len(result.new_updates), 2)
+        self.assertEqual(result.remaining, 0)
+
+    def test_retry_sitemap_content_page_without_refetching_index(self):
+        self.site.start_urls = []
+        self.site.sitemap = SitemapRule(f"{self.url}/sitemap.xml")
+        self.state["ok"] = True
+        with Fetcher(self.site) as fetcher, mock.patch.object(fetcher, "get_bytes") as get_bytes:
+            result = retry_list_failures(self.site, fetcher, self.store)
+            get_bytes.assert_not_called()
+        self.assertEqual([item["title"] for item in result.new_updates], ["A", "B"])
+        self.assertEqual(result.remaining, 0)
+
+    def test_retry_failed_sitemap_index_expands_pages(self):
+        sitemap = f"{self.url}/sitemap.xml"
+        self.site.start_urls = []
+        self.site.sitemap = SitemapRule(sitemap)
+        self.store.resolve("list", self.url)
+        self.store.record("list", sitemap, "HTTP 500")
+        self.state["ok"] = True
+        xml = f"<urlset><url><loc>{self.url}</loc></url></urlset>".encode()
+        with Fetcher(self.site) as fetcher, mock.patch.object(fetcher, "get_bytes", return_value=xml) as get_bytes:
+            result = retry_list_failures(self.site, fetcher, self.store)
+            get_bytes.assert_called_once()
+        self.assertEqual([item["title"] for item in result.new_updates], ["A", "B"])
         self.assertEqual(result.remaining, 0)
 
 

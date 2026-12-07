@@ -15,7 +15,10 @@ from typing import Optional
 from .motion import REDUCED_MOTION, Tween, ease_in_out
 from .theme import (
     ACCENT,
+    ACCENT_DIM,
     BG,
+    BORDER_SOFT,
+    DIVIDER,
     FAINT,
     FONT_CODE,
     FONT_TITLE,
@@ -86,11 +89,11 @@ class StartupScreen(tk.Toplevel):
         # 覆盖静态 splash 的进度线，改成一小段会移动的加载器
         self._track = self._canvas.create_rectangle(
             _TRACK_X1, _TRACK_Y - 2, _TRACK_X2, _TRACK_Y + 2,
-            fill="#2A2C24", outline="",
+            fill=DIVIDER, outline="",
         )
         self._trail = self._canvas.create_rectangle(
             _TRACK_X1, _TRACK_Y - 1, _TRACK_X1 + 1, _TRACK_Y + 1,
-            fill="#5B641C", outline="",
+            fill=ACCENT_DIM, outline="",
         )
         self._fill = self._canvas.create_rectangle(
             _TRACK_X1, _TRACK_Y - 2, _TRACK_X1 + 1, _TRACK_Y + 2,
@@ -188,7 +191,7 @@ class StartupScreen(tk.Toplevel):
             on = all_on or index <= self._dot_phase
             try:
                 self._canvas.itemconfigure(
-                    dot, fill=ACCENT if on else "#3A3C34"
+                    dot, fill=ACCENT if on else BORDER_SOFT
                 )
             except tk.TclError:
                 return

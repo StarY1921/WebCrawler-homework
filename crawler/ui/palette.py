@@ -26,6 +26,7 @@ from .theme import (
     INPUT_BG,
     MUTED,
     TEXT,
+    style_window,
 )
 
 
@@ -71,6 +72,7 @@ class CommandPalette(tk.Toplevel):
         self.overrideredirect(True)
         self.configure(bg=BG)
         self.transient(master.winfo_toplevel())
+        style_window(self)
         self._commands = list(commands)
         self._filtered: list[Command] = []
         self._selected = 0

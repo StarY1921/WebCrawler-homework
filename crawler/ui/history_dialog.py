@@ -21,6 +21,9 @@ from .theme import (
     FONT_SMALL,
     MUTED,
     WARN,
+    DIALOG_X,
+    DIALOG_Y,
+    style_window,
 )
 from .widgets import card, ghost_button, link_button, scrollbar, section_label
 
@@ -54,8 +57,9 @@ class HistoryDialog(tk.Toplevel):
         self.minsize(780, 440)
         self.transient(master.winfo_toplevel())
         self.grab_set()
+        style_window(self)
 
-        outer = tk.Frame(self, bg=BG, padx=16, pady=14)
+        outer = tk.Frame(self, bg=BG, padx=DIALOG_X, pady=DIALOG_Y)
         outer.pack(fill="both", expand=True)
         wrap = card(outer)
         wrap.pack(fill="both", expand=True)

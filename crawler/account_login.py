@@ -313,9 +313,7 @@ def takeover_login(
     """
     log = logger or logging.getLogger(__name__)
     rule = site.login
-    target = str(url or (rule.url if rule is not None else "") or "").strip()
-    if not target:
-        target = site.start_urls[0] if site.start_urls else ""
+    target = str(url or (rule.url if rule is not None else "") or "").strip() or site.entry_url
     if not target.startswith(("http://", "https://")):
         raise AccountLoginError(f"站点 {site.key} 没有可打开的登录页")
 

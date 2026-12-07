@@ -16,6 +16,7 @@ from urllib.parse import quote_plus
 from .config import SiteConfig
 from .fetcher import FetchError, Fetcher
 from .parser import extract_items, extract_items_json, find_next_url, json_status, make_soup
+from .sitemap import collect_rule
 
 
 @dataclass
@@ -244,7 +245,7 @@ def fill_check_url(
     """检查只抓第一页：{keyword} 用用户输入，{page} 固定为 1，其余变量按站点配置填。"""
     from .urlfill import fill_url, merge_variables
 
-    target = (url or site.start_urls[0]).strip()
+    target = (url or site.entry_url).strip()
     merged = merge_variables(site.variables, variables)
     target = fill_url(target, keyword=keyword or "", variables=merged, page=1)
     if site.cursor is not None:
@@ -295,7 +296,8 @@ def run_selector_check(
     cookie: Optional[str] = None,
 ) -> SelectorReport:
     """Fetch one page and return a structured selector report."""
-    target = fill_check_url(site, url=url, keyword=keyword, variables=variables)
+    sitemap = site.sitemap if not url and not site.start_urls else None
+    target = sitemap.url if sitemap is not None else fill_check_url(site, url, keyword, variables)
     try:
         with Fetcher(
             site,
@@ -307,6 +309,11 @@ def run_selector_check(
             cookie=cookie,
             storage_state=storage_state,
         ) as fetcher:
+            if sitemap is not None:
+                pages = collect_rule(fetcher.get_bytes, sitemap, max_urls=1, logger=fetcher.logger)
+                if not pages:
+                    raise FetchError("sitemap 没有可用页面，请检查索引、过滤条件或用 --url 指定样例页面")
+                target = pages[0]
             resp = fetcher.request(
                 target,
                 **_request_kwargs(site, keyword=keyword, variables=variables),

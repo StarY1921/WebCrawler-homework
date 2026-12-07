@@ -942,6 +942,18 @@ class SiteConfig:
     extract: Optional[ExtractRule] = None
 
     @property
+    def entry_url(self) -> str:
+        """取首个起始网址；仅配置 sitemap 时，使用其地址作为站点入口。"""
+        if self.start_urls:
+            return self.start_urls[0]
+        return self.sitemap.url if self.sitemap is not None else ""
+
+    @property
+    def page_limit(self) -> int:
+        """当前抓取模式的配置页数上限。"""
+        return self.sitemap.max_urls if self.sitemap is not None else self.max_pages
+
+    @property
     def field_names(self) -> List[str]:
         """输出列的固定顺序：列表字段在前，详情字段在后。
 

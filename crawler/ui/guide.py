@@ -38,7 +38,9 @@ from .theme import (
     INPUT_BG,
     MUTED,
     TEXT,
-    apply_dark_titlebar,
+    DIALOG_X,
+    DIALOG_Y,
+    style_window,
 )
 from .widgets import (
     card,
@@ -84,13 +86,13 @@ class GuideWindow(tk.Toplevel):
         self.resizable(True, True)
         self.minsize(780, 560)
         self._center()
-        apply_dark_titlebar(self)
+        style_window(self)
         self.bind("<Escape>", lambda _event: self.destroy())
         self.bind("<MouseWheel>", self._on_wheel)
         self.bind("<Control-Up>", lambda _event: self._show_relative(-1))
         self.bind("<Control-Down>", lambda _event: self._show_relative(1))
 
-        outer = tk.Frame(self, bg=BG, padx=16, pady=16)
+        outer = tk.Frame(self, bg=BG, padx=DIALOG_X, pady=DIALOG_Y)
         outer.pack(fill="both", expand=True)
         panel = card(outer)
         panel.pack(fill="both", expand=True)

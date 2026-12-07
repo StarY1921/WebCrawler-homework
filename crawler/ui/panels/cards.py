@@ -20,6 +20,7 @@ from ..theme import (
     CARD_2,
     CARD_X,
     CARD_Y,
+    DIVIDER,
     ERROR,
     ERROR_BG,
     FAINT,
@@ -78,7 +79,7 @@ class CardsMixin:
         self.chip_detail_var = tk.StringVar(value="详情 —")
 
         inner = tk.Frame(frame, bg=CARD)
-        inner.pack(fill="x", padx=CARD_X, pady=8)
+        inner.pack(fill="x", padx=CARD_X, pady=(12, 12))
 
         head = tk.Frame(inner, bg=CARD)
         head.pack(fill="x")
@@ -128,7 +129,7 @@ class CardsMixin:
             self._task_form, textvariable=self.site_var,
             state="readonly", font=FONT,
         )
-        self.site_combo.pack(fill="x", pady=(6, 4))
+        self.site_combo.pack(fill="x", pady=(8, 6))
         self.site_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_site_selected())
 
         # 关键词：只有 start_urls 里带 {keyword} 的站点才显示这一行
@@ -153,30 +154,34 @@ class CardsMixin:
         # 智能搜索：一句话「B站 猫」自动选站点、填关键词并开始（仅简单模式显示）
         self.smart_var = tk.StringVar()
         self._smart_row = tk.Frame(self._task_form, bg=CARD)
+        # 标签与输入框同一行（省一行高度）；示例句放到下面的网址提示行右侧
+        smart_field = tk.Frame(self._smart_row, bg=CARD)
+        smart_field.pack(fill="x", pady=(0, 0))
         tk.Label(
-            self._smart_row, text="智能搜索", font=FONT_SMALL, fg=MUTED, bg=CARD
-        ).pack(side="left")
+            smart_field, text="智能搜索", font=FONT_SMALL, fg=MUTED, bg=CARD
+        ).pack(side="left", padx=(0, 10))
         self.smart_entry = ttk.Entry(
-            self._smart_row, textvariable=self.smart_var, font=FONT
+            smart_field, textvariable=self.smart_var, font=FONT,
+            style="Search.TEntry",
         )
-        tk.Label(
-            self._smart_row, text="例：B站 猫 / 每天9点抓B站猫", font=FONT_CODE,
-            fg=FAINT, bg=CARD,
-        ).pack(side="right", padx=(0, 12))
+        self.smart_entry.pack(side="left", fill="x", expand=True, ipady=2)
         link_button(
-            self._smart_row, "粘贴网址", self._open_quick_crawl
-        ).pack(side="right")
-        self.smart_entry.pack(side="left", fill="x", expand=True, padx=(8, 8))
+            smart_field, "粘贴网址", self._open_quick_crawl
+        ).pack(side="right", padx=(12, 0))
         self.smart_entry.bind("<Return>", lambda _e: self._smart_search())
 
         hint_row = tk.Frame(self._task_form, bg=CARD)
-        hint_row.pack(fill="x")
+        hint_row.pack(fill="x", pady=(6, 0))
         self._hint_row = hint_row
+        self._smart_example = tk.Label(
+            hint_row, text="例：B站 猫 / 每天9点抓B站猫", font=FONT_CODE,
+            fg=FAINT, bg=CARD,
+        )
         self.site_hint = tk.Label(
             hint_row,
             textvariable=self.site_url_var,
-            font=FONT_SMALL,
-            fg=MUTED,
+            font=FONT_CODE,
+            fg=FAINT,
             bg=CARD,
             anchor="w",
         )
@@ -316,7 +321,7 @@ class CardsMixin:
         ).pack(fill="x", pady=(4, 0))
 
         self._task_actions = tk.Frame(inner, bg=CARD)
-        self._task_actions.pack(fill="x")
+        self._task_actions.pack(fill="x", pady=(10, 0))
 
         self.start_btn = primary_button(self._task_actions, "开始抓取", self._start)
         self.start_btn.pack(side="left")
@@ -368,59 +373,71 @@ class CardsMixin:
         frame = card(parent)
         frame.grid(row=1, column=0, sticky="nsew", pady=(0, GAP))
         frame.columnconfigure(0, weight=1)
-        frame.rowconfigure(2, weight=1)
+        frame.rowconfigure(1, weight=1)
         self._log_card = frame
 
+        # 表头分两层：row1 = 标题 + 操作按钮；filters = 级别 + 搜索。
+        # 日志视图里 filters 并进 row1；流水线抽屉里窄，filters 换到第二行并撑满宽度。
         head = tk.Frame(frame, bg=CARD)
-        head.grid(row=0, column=0, sticky="ew", padx=CARD_X, pady=(CARD_Y, 4))
-        section_label(head, "运行日志", "LOG").pack(side="left")
+        head.grid(row=0, column=0, sticky="ew", padx=CARD_X, pady=(CARD_Y, 12))
+        self._log_head = head
+        row1 = tk.Frame(head, bg=CARD)
+        row1.pack(fill="x")
+        self._log_head_row1 = row1
+        section_label(row1, "运行日志", "LOG").pack(side="left")
         tk.Label(
-            head,
+            row1,
             textvariable=self.activity_var,
             font=FONT_SMALL,
             fg=FAINT,
             bg=CARD,
             anchor="w",
-        ).pack(side="left", padx=(10, 8), fill="x", expand=True)
-        ghost_button(head, "清空", self._clear_log).pack(side="right")
-        ghost_button(head, "复制", self._copy_log).pack(side="right", padx=(0, 10))
-        tk.Label(
-            head, text="F5 开始 · Esc 停止", font=FONT_SMALL, fg=FAINT, bg=CARD
-        ).pack(side="right", padx=(0, 12))
+        ).pack(side="left", padx=(10, 8))
 
         self._log_level_var = tk.StringVar(value="全部")
         self._log_search_var = tk.StringVar()
-        toolbar = tk.Frame(frame, bg=CARD)
-        toolbar.grid(row=1, column=0, sticky="ew", padx=CARD_X, pady=(0, 4))
+        filters = tk.Frame(head, bg=CARD)
+        self._log_filters = filters
         level = ttk.Combobox(
-            toolbar,
+            filters,
             textvariable=self._log_level_var,
             values=("全部", "信息", "警告", "错误"),
             state="readonly",
-            width=6,
+            width=5,
             font=FONT_SMALL,
         )
         level.pack(side="left")
         level.bind("<<ComboboxSelected>>", lambda _e: self._rebuild_log())
+        tk.Label(
+            filters, text="搜索", font=FONT_SMALL, fg=FAINT, bg=CARD,
+        ).pack(side="left", padx=(10, 6))
         search = ttk.Entry(
-            toolbar,
+            filters,
             textvariable=self._log_search_var,
             width=16,
             font=FONT_SMALL,
             style="Search.TEntry",
         )
-        search.pack(side="left", padx=(8, 0))
+        search.pack(side="left")
         search.bind("<Escape>", lambda _e: self._log_search_var.set(""))
         self._log_search_entry = search
-        self._follow_btn = ghost_button(toolbar, "跟随中", self._toggle_follow)
-        self._follow_btn.pack(side="right")
-        link_button(toolbar, "导出", self._export_log).pack(
-            side="right", padx=(0, 12)
+        ghost_button(row1, "清空", self._clear_log).pack(side="right")
+        ghost_button(row1, "复制", self._copy_log).pack(side="right", padx=(0, 4))
+        self._follow_btn = ghost_button(row1, "跟随中", self._toggle_follow)
+        self._follow_btn.pack(side="right", padx=(0, 4))
+        link_button(row1, "导出", self._export_log).pack(
+            side="right", padx=(0, 4)
         )
+        filters.pack(in_=row1, side="left", padx=(8, 0))
+        self._log_head_compact = False
         self._log_search_var.trace_add("write", lambda *_: self._schedule_log_rebuild())
 
-        log_wrap = tk.Frame(frame, bg=LOG_BG)
-        log_wrap.grid(row=2, column=0, sticky="nsew", padx=CARD_X, pady=(0, 6))
+        log_wrap = tk.Frame(
+            frame, bg=LOG_BG,
+            highlightbackground=DIVIDER, highlightthickness=1, bd=0,
+        )
+        self._log_wrap = log_wrap
+        log_wrap.grid(row=1, column=0, sticky="nsew", padx=CARD_X, pady=(0, CARD_Y))
         log_wrap.columnconfigure(0, weight=1)
         log_wrap.rowconfigure(0, weight=1)
 
@@ -474,8 +491,8 @@ class CardsMixin:
             selectforeground=TEXT,
             relief="flat",
             bd=0,
-            padx=14,
-            pady=6,
+            padx=18,
+            pady=12,
             wrap="word",
             font=FONT_MONO,
             state="disabled",
@@ -492,8 +509,8 @@ class CardsMixin:
         self.log.configure(yscrollcommand=self.log_scroll.set)
 
     def _build_preview_card(self, parent: tk.Frame) -> None:
-        # 结果表同样是工作台的一部分：保留深色面板，但不再外加一层卡片边框
-        frame = tk.Frame(parent, bg=BG)
+        # 结果预览与日志同一套卡片壳，空态用居中文案，不再露出空表头
+        frame = card(parent)
         frame.grid(row=3, column=0, sticky="nsew")
         frame.columnconfigure(0, weight=1)
         frame.rowconfigure(0, weight=1)
@@ -503,25 +520,28 @@ class CardsMixin:
             frame,
             initial_widths=self.settings.preview_widths if self.settings else None,
             empty_hint=(
-                "还没有数据 · 点「开始抓取」"
+                "还没有数据 · 点「开始抓取」后，写入的条目会实时出现在这里"
                 if self._simple_mode
-                else "还没有数据 · 点「开始抓取」或用「试跑示例」"
+                else "还没有数据 · 点「开始抓取」或「试跑示例」，写入的条目会实时出现在这里"
             ),
         )
         self.preview.grid(row=0, column=0, sticky="nsew")
 
     def _build_sash(self, parent: tk.Frame) -> None:
         """日志与预览之间的可拖动分隔条：上下拖改变日志区高度。"""
-        holder = tk.Frame(parent, bg=BG, height=8, cursor="sb_v_double_arrow")
+        holder = tk.Frame(parent, bg=BG, height=10, cursor="sb_v_double_arrow")
         holder.grid(row=2, column=0, sticky="ew", pady=(0, GAP))
         holder.pack_propagate(False)
-        tk.Frame(holder, bg=BORDER, height=1).pack(side="top", fill="x")
-        tk.Frame(holder, bg=BORDER_STRONG, height=1).pack(side="bottom", fill="x")
+        grip = tk.Frame(holder, bg=BORDER_STRONG, width=36, height=3)
+        grip.place(relx=0.5, rely=0.5, anchor="center")
+        grip.configure(cursor="sb_v_double_arrow")
         self._sash = holder
+        self._sash_grip = grip
         self._sash_drag: Optional[tuple[int, int, int]] = None
-        holder.bind("<ButtonPress-1>", self._sash_press)
-        holder.bind("<B1-Motion>", self._sash_motion)
-        holder.bind("<ButtonRelease-1>", self._sash_release)
+        for target in (holder, grip):
+            target.bind("<ButtonPress-1>", self._sash_press)
+            target.bind("<B1-Motion>", self._sash_motion)
+            target.bind("<ButtonRelease-1>", self._sash_release)
 
     def _sash_press(self, event) -> None:
         try:
@@ -536,7 +556,8 @@ class CardsMixin:
         start_y, start_h, total = self._sash_drag
         height = start_h + (event.y_root - start_y)
         try:
-            task_h = self._task_card.winfo_height()
+            in_collect = getattr(self, "_view", "") == "collect"
+            task_h = self._task_card.winfo_height() if in_collect else 0
         except tk.TclError:
             task_h = 230
         # 至少给任务卡 + 预览区留出空间，拖到底也不会把预览压没

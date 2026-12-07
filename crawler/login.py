@@ -283,7 +283,7 @@ def login_site(
     返回 {"path", "cookies", "origin"}；用户中途取消也会尽量保存已有 Cookie。
     """
     logger = logger or logging.getLogger(__name__)
-    target = (url or site.start_urls[0]).replace("{page}", "1")
+    target = (url or site.entry_url).replace("{page}", "1")
     for name, value in (site.variables or {}).items():
         target = target.replace("{" + name + "}", str(value))
     target = target.replace("{keyword}", "")

@@ -30,7 +30,8 @@ class SettingsPanelMixin:
             return
         if not self.settings.site or self.settings.site != self._selected_key():
             return
-        if self.settings.max_pages > 0:
+        site = self._current_site()
+        if self.settings.max_pages > 0 and site is not None and site.sitemap is None:
             self.max_pages_var.set(str(self.settings.max_pages))
         self.limit_var.set(str(self.settings.limit))
         self.delay_var.set(f"{self.settings.delay:g}")
@@ -70,6 +71,8 @@ class SettingsPanelMixin:
             preview_widths=self.preview.widths if hasattr(self, "preview") else {},
             theme=previous.theme,
             motion=previous.motion,
+            effects=previous.effects,
+            background=previous.background,
             ui_scale=previous.ui_scale,
             font_weight=previous.font_weight,
             proxy=previous.proxy,
@@ -91,6 +94,10 @@ class SettingsPanelMixin:
             llm_base_url=previous.llm_base_url,
             llm_model=previous.llm_model,
             history=list(self._history),
+            pipeline_layout={
+                key: list(values)
+                for key, values in getattr(self, "_pipe_layouts", {}).items()
+            },
         )
 
     def _save_settings(self) -> bool:
@@ -199,12 +206,13 @@ class SettingsPanelMixin:
             # 设置面板里也可能改模式；立即生效，不用重启
             self._simple_mode = settings.simple_mode
             self._apply_ui_mode()
+        self._apply_look_preferences(settings)
         if self._save_settings():
             self._append(
-                "设置已保存：界面/主题/动效/字重下次启动生效；网络覆盖下一次抓取生效。"
+                "设置已保存：动效强度、背景与网络覆盖立即生效；主题、字号、字重、系统动画下次启动生效。"
             )
             self._toast(
-                "设置已保存 · 界面、主题与字重下次启动生效", OK, duration=2800
+                "设置已保存 · 动效与背景已套用，主题与字号下次启动生效", OK, duration=2800
             )
         else:
             self._append("设置保存失败：无法写入 settings.json，请检查目录权限。")

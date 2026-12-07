@@ -23,6 +23,9 @@ from .theme import (
     FONT_SMALL,
     MUTED,
     TEXT,
+    DIALOG_X,
+    DIALOG_Y,
+    style_window,
 )
 from .widgets import (
     card,
@@ -93,8 +96,9 @@ class TaskConfirmDialog(tk.Toplevel):
         self.minsize(700, 600)
         self.transient(master.winfo_toplevel())
         self.grab_set()
+        style_window(self)
 
-        outer = tk.Frame(self, bg=BG, padx=16, pady=14)
+        outer = tk.Frame(self, bg=BG, padx=DIALOG_X, pady=DIALOG_Y)
         outer.pack(fill="both", expand=True)
         wrap = card(outer)
         wrap.pack(fill="both", expand=True)
@@ -369,13 +373,13 @@ class TaskConfirmDialog(tk.Toplevel):
         if site is None:
             return
         self.site_var.set(f"{key} — {site.name}")
-        self.pages_var.set(str(site.max_pages))
+        self.pages_var.set(str(site.page_limit))
 
     def _on_site_change(self) -> None:
         key = self._selected_site_key()
         site = self._sites.get(key)
         if site is not None:
-            self.pages_var.set(str(site.max_pages))
+            self.pages_var.set(str(site.page_limit))
             if site.needs_keyword and not self.keyword_var.get().strip():
                 self.keyword_var.set(self._current_keyword)
 
@@ -432,9 +436,9 @@ class TaskConfirmDialog(tk.Toplevel):
             messagebox.showwarning("没有站点", "请先选择一个站点。", parent=self)
             return None
         try:
-            pages = int(self.pages_var.get().strip() or site.max_pages)
+            pages = int(self.pages_var.get().strip() or site.page_limit)
         except ValueError:
-            pages = site.max_pages
+            pages = site.page_limit
         keyword = self.keyword_var.get().strip()
         frequency = _value_of(_FREQ_OPTIONS, self.freq_var.get())
         time_text = self.time_var.get().strip()
@@ -508,9 +512,9 @@ class TaskConfirmDialog(tk.Toplevel):
             )
             return
         try:
-            pages = int(self.pages_var.get().strip() or site.max_pages)
+            pages = int(self.pages_var.get().strip() or site.page_limit)
         except ValueError:
-            pages = site.max_pages
+            pages = site.page_limit
         self._on_run_now(
             {"site": site_key, "keyword": keyword, "pages": max(1, pages)}
         )

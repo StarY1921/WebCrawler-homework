@@ -28,6 +28,9 @@ from .theme import (
     LIGHT_LINE,
     LIGHT_MUTED,
     MUTED,
+    DIALOG_X,
+    DIALOG_Y,
+    style_window,
 )
 from .fx import bind_hover
 from .widgets import (
@@ -61,6 +64,7 @@ class SiteLibraryDialog(tk.Toplevel):
         self.geometry(f"880x{height}")
         self.minsize(680, 430)
         self.transient(master.winfo_toplevel())
+        style_window(self)
         self._on_pick = on_pick
         self._on_open_templates = on_open_templates
         self._current = current
@@ -70,7 +74,7 @@ class SiteLibraryDialog(tk.Toplevel):
             if entry.get("site")
         }
 
-        outer = tk.Frame(self, bg=BG, padx=18, pady=16)
+        outer = tk.Frame(self, bg=BG, padx=DIALOG_X, pady=DIALOG_Y)
         outer.pack(fill="both", expand=True)
         wrap = card(outer)
         wrap.pack(fill="both", expand=True)
@@ -162,7 +166,7 @@ class SiteLibraryDialog(tk.Toplevel):
         )
         frame.configure(takefocus=1)
         tk.Frame(
-            frame, bg=ACCENT if current else LIGHT_MUTED, height=3
+            frame, bg=ACCENT if current else LIGHT_LINE, height=1
         ).pack(fill="x")
 
         body = tk.Frame(frame, bg=LIGHT_BG)
@@ -199,7 +203,7 @@ class SiteLibraryDialog(tk.Toplevel):
             wraplength=330,
         ).pack(fill="x", pady=(2, 4))
 
-        url = site.start_urls[0] if site.start_urls else "（未配置起始地址）"
+        url = site.sitemap.url if site.sitemap is not None else site.entry_url
         tk.Label(
             body,
             text=_clip(url, 64),
@@ -215,7 +219,7 @@ class SiteLibraryDialog(tk.Toplevel):
         meta.pack(fill="x")
         stats = (
             ("字段", str(len(site.field_names))),
-            ("页数", str(site.max_pages)),
+            ("页数", str(site.page_limit)),
             ("间隔", f"{site.delay:g}s"),
             ("详情", "开" if site.detail else "关"),
         )

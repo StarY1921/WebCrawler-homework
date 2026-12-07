@@ -24,7 +24,7 @@ TK_OK = _tk_available()
 
 SITES = {
     "quotes": SimpleNamespace(
-        key="quotes", name="名言", needs_keyword=False, max_pages=2
+        key="quotes", name="名言", needs_keyword=False, max_pages=2, page_limit=2
     )
 }
 

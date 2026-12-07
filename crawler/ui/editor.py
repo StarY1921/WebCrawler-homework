@@ -38,7 +38,9 @@ from .theme import (
     PAGE_X,
     PAGE_Y,
     TEXT,
-    apply_dark_titlebar,
+    DIALOG_X,
+    DIALOG_Y,
+    style_window,
 )
 from .widgets import (
     card,
@@ -691,9 +693,10 @@ class AutoDetectDialog(tk.Toplevel):
         self.minsize(640, 500)
         self.transient(master.winfo_toplevel())
         self.grab_set()
+        style_window(self)
 
         outer = tk.Frame(self, bg=BG)
-        outer.pack(fill="both", expand=True, padx=18, pady=(16, 14))
+        outer.pack(fill="both", expand=True, padx=DIALOG_X, pady=DIALOG_Y)
 
         # 摘要卡：页面信息 + 使用提示
         head = card(outer)
@@ -1117,11 +1120,11 @@ class _FieldCleanDialog(tk.Toplevel):
         self.minsize(520, 420)
         self.transient(master.winfo_toplevel())
         self.grab_set()
-        apply_dark_titlebar(self)
+        style_window(self)
         self._on_apply = on_apply
         self._pairs: List[tuple[tk.StringVar, tk.StringVar, tk.Frame]] = []
 
-        outer = tk.Frame(self, bg=BG, padx=16, pady=14)
+        outer = tk.Frame(self, bg=BG, padx=DIALOG_X, pady=DIALOG_Y)
         outer.pack(fill="both", expand=True)
         wrap = card(outer)
         wrap.pack(fill="both", expand=True)
@@ -1253,8 +1256,9 @@ class ApiPickDialog(tk.Toplevel):
         self.minsize(720, 380)
         self.transient(master.winfo_toplevel())
         self.grab_set()
+        style_window(self)
 
-        outer = tk.Frame(self, bg=BG, padx=16, pady=14)
+        outer = tk.Frame(self, bg=BG, padx=DIALOG_X, pady=DIALOG_Y)
         outer.pack(fill="both", expand=True)
         wrap = card(outer)
         wrap.pack(fill="both", expand=True)
@@ -1352,10 +1356,14 @@ class SiteEditor(tk.Toplevel):
         *,
         edit_key: Optional[str] = None,
         open_yaml: Optional[Callable[[], None]] = None,
+        focus: Optional[str] = None,
     ) -> None:
         super().__init__(master)
         self.config_path = Path(config_path)
         self.on_saved = on_saved
+        # 流水线画布点哪张卡，就把表单滚到对应分区（标题与 _card 一致）
+        self._focus_section = focus
+        self._section_cards: Dict[str, tk.Frame] = {}
         self.open_yaml = open_yaml
         self.edit_key = edit_key
         self.is_edit = edit_key is not None
@@ -1367,6 +1375,7 @@ class SiteEditor(tk.Toplevel):
         self.minsize(680, 560)
         self.transient(master.winfo_toplevel())
         self.grab_set()
+        style_window(self)
 
         initial: Dict[str, Any]
         if self.is_edit:
@@ -1433,7 +1442,7 @@ class SiteEditor(tk.Toplevel):
         footer.pack(side="bottom", fill="x")
         hairline(footer).pack(fill="x")
         footer_inner = tk.Frame(footer, bg=BG)
-        footer_inner.pack(fill="x", padx=18, pady=12)
+        footer_inner.pack(fill="x", padx=DIALOG_X, pady=12)
         if self.open_yaml is not None:
             ghost_button(footer_inner, "打开 YAML", self._open_yaml_file).pack(side="left")
         primary_button(footer_inner, "保存并选用", self._save).pack(side="right")
@@ -1451,6 +1460,8 @@ class SiteEditor(tk.Toplevel):
 
         body = tk.Frame(canvas, bg=BG)
         win = canvas.create_window((0, 0), window=body, anchor="nw")
+        self._form_canvas = canvas
+        self._form_body = body
 
         def _on_configure(_event=None) -> None:
             canvas.configure(scrollregion=canvas.bbox("all"))
@@ -1816,6 +1827,23 @@ class SiteEditor(tk.Toplevel):
         self.protocol("WM_DELETE_WINDOW", lambda: self.destroy())
         self.after(40, self._center)
         animate_window(self)
+        if self._focus_section:
+            self.after(120, self._scroll_to_section)
+
+    def _scroll_to_section(self) -> None:
+        """把表单滚到 focus 指定的分区；分区不存在或被收起时停在顶部。"""
+        wrap = self._section_cards.get(self._focus_section or "")
+        if wrap is None:
+            return
+        try:
+            self.update_idletasks()
+            if not wrap.winfo_ismapped():
+                return
+            total = max(1, self._form_body.winfo_height())
+            offset = wrap.winfo_rooty() - self._form_body.winfo_rooty()
+            self._form_canvas.yview_moveto(max(0.0, (offset - 12) / total))
+        except tk.TclError:
+            pass
 
     def _on_source_change(self) -> None:
         """切换 HTML / JSON 时调整标签、可选卡片和点选入口。"""
@@ -1880,6 +1908,7 @@ class SiteEditor(tk.Toplevel):
     def _card(self, parent: tk.Misc, title: str) -> tk.Frame:
         wrap = card(parent)
         wrap.pack(fill="x", pady=(0, GAP))
+        self._section_cards[title] = wrap
         inner = tk.Frame(wrap, bg=CARD)
         inner.pack(fill="x", padx=CARD_X, pady=CARD_Y)
         section_label(inner, title).pack(anchor="w", pady=(0, 12))

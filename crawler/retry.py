@@ -372,7 +372,10 @@ def retry_list_failures(
                 collected.append(dict(item))
             return True
 
-        page_site = replace(site, start_urls=[url], next_rule=None, max_pages=1)
+        # 根 sitemap 失败时重读索引，其余记录只重跑对应的内容页。
+        page_site = site
+        if site.sitemap is None or url != site.sitemap.url:
+            page_site = replace(site, start_urls=[url], next_rule=None, max_pages=1, sitemap=None)
         try:
             Spider(
                 page_site,

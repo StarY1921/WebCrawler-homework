@@ -34,7 +34,7 @@ from .parser import (
 from .snapshot import item_key, item_values
 from .urlfill import fill_object, fill_text, fill_url, merge_variables
 from .readable import page_content
-from .sitemap import collect as collect_sitemap
+from .sitemap import collect_rule
 
 
 class StopCrawl(Exception):
@@ -480,22 +480,7 @@ class Spider:
             self.logger.warning("抓取器不支持 get_bytes，sitemap 模式跳过")
             return
 
-        def fetch(url: str) -> bytes:
-            data = fetch_bytes(url, max_size=8 * 1024 * 1024)
-            # Fetcher.get_bytes 返回 (正文, Content-Type, 最终地址)，这里只要正文
-            if isinstance(data, tuple):
-                data = data[0]
-            return data
-
-        urls = collect_sitemap(
-            fetch,
-            rule.url,
-            follow_index=rule.follow_index,
-            max_urls=rule.max_urls,
-            include=rule.include,
-            exclude=rule.exclude,
-            logger=self.logger,
-        )
+        urls = collect_rule(fetch_bytes, rule, logger=self.logger)
         if not urls:
             self.logger.warning("sitemap 没有可用页面：%s", rule.url)
             self._report_page_error("list", rule.url, "sitemap 没有可用页面")

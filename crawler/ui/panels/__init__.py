@@ -8,6 +8,8 @@ from .cards import CardsMixin
 from .crawl import CrawlFlowMixin
 from .dashboard import DashboardMixin
 from .history import HistoryMixin
+from .monitor import MonitorMixin
+from .pipeline import PipelineMixin
 from .settings_panel import SettingsPanelMixin
 from .site_view import SiteViewMixin
 
@@ -16,6 +18,8 @@ __all__ = [
     "CrawlFlowMixin",
     "DashboardMixin",
     "HistoryMixin",
+    "MonitorMixin",
+    "PipelineMixin",
     "SettingsPanelMixin",
     "SiteViewMixin",
 ]

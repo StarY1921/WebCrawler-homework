@@ -14,6 +14,8 @@ import gzip
 import xml.etree.ElementTree as ET
 from typing import List, Optional, Tuple
 
+from .config import SitemapRule
+
 MAX_SITEMAP_BYTES = 8 * 1024 * 1024
 
 
@@ -130,7 +132,7 @@ def collect(
         if isinstance(data, str):
             data = data.encode("utf-8")
         elif isinstance(data, tuple):
-            # 兼容 Fetcher.get_bytes 的 (正文, Content-Type, 最终地址) 返回值
+            # Fetcher.get_bytes 返回正文及响应头，解析只需要正文。
             data = data[0] if isinstance(data[0], bytes) else str(data[0]).encode("utf-8")
         if len(data) > MAX_SITEMAP_BYTES:
             if logger is not None:
@@ -160,6 +162,19 @@ def collect(
                     queue.append(child)
 
     return pages
+
+
+def collect_rule(get_bytes, rule: SitemapRule, *, max_urls: Optional[int] = None, logger=None) -> List[str]:
+    """按站点规则展开 sitemap，可用更小的上限取样。"""
+    return collect(
+        lambda url: get_bytes(url, max_size=MAX_SITEMAP_BYTES),
+        rule.url,
+        follow_index=rule.follow_index,
+        max_urls=rule.max_urls if max_urls is None else min(max_urls, rule.max_urls),
+        include=rule.include,
+        exclude=rule.exclude,
+        logger=logger,
+    )
 
 
 def summarize(pages: List[str], sitemap_url: str = "") -> str:

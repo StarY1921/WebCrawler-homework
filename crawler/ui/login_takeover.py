@@ -35,6 +35,9 @@ from .theme import (
     MUTED,
     TEXT,
     WARN,
+    DIALOG_X,
+    DIALOG_Y,
+    style_window,
 )
 from .widgets import card, ghost_button, primary_button
 
@@ -69,9 +72,10 @@ class LoginTakeoverDialog(tk.Toplevel):
         self.geometry("560x300")
         self.resizable(False, False)
         self.transient(master.winfo_toplevel())
+        style_window(self)
         self.protocol("WM_DELETE_WINDOW", self._cancel)
 
-        outer = tk.Frame(self, bg=BG, padx=16, pady=14)
+        outer = tk.Frame(self, bg=BG, padx=DIALOG_X, pady=DIALOG_Y)
         outer.pack(fill="both", expand=True)
         wrap = card(outer)
         wrap.pack(fill="both", expand=True)

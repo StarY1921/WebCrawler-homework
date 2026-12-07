@@ -1,17 +1,17 @@
 # 系统体检报告
 
-- 时间：2026-11-20 09:01
-- 版本：1.38.4
+- 时间：2026-11-24 14:59
+- 版本：1.38.5
 - 打包版：D:\ForUse\use\code\web-crawler\WebCrawler\WebCrawler.exe
-- 结果：**43/43** 项通过（2 项跳过）
+- 结果：**42/42** 项通过
 
 | 结果 | 检查项 | 详情 |
 |---|---|---|
-| ✅ | 打包版版本号 | crawler 1.38.4 |
+| ✅ | 打包版版本号 | crawler 1.38.5 |
 | ✅ | 打包版 --smoke | exit=0 |
 | ✅ | 干净目录首次启动 | exit=0 config=True |
-| ⏭️ | 预设 quotes | 域名无法解析（本地 DNS / 上游问题，已跳过） |
-| ⏭️ | 预设 books | 域名无法解析（本地 DNS / 上游问题，已跳过） |
+| ✅ | 预设 quotes | exit=0 items=3 errors=0 |
+| ✅ | 预设 books | exit=0 items=3 errors=0 |
 | ✅ | 预设 github_search | exit=0 items=2 errors=0 |
 | ✅ | 预设 stackoverflow_search | exit=0 items=2 errors=0 |
 | ✅ | 预设 bilibili_search | exit=0 items=2 errors=0 |
@@ -48,7 +48,4 @@
 | ✅ | check-config 静态体检 | exit=0 strict=1 |
 | ✅ | JSON 游标翻页 | exit=0 rows=4 |
 | ✅ | Excel 输出可读回 | exit=0 rows=2 |
-| ✅ | API 余额 | sk-d4e…4d56 可用状态：可用；余额：CNY 25.93（充值 25.93 / 赠送 0.00） |
-| ✅ | 计划任务创建 | ok |
-| ✅ | 计划任务实际执行 | start=0 {"text": "scheduled"} |
-| ✅ | 计划任务清理 | ok |
+| ✅ | API 余额 | sk-d4e…4d56 可用状态：不可用；余额：CNY -0.13（充值 -0.13 / 赠送 0.00） |

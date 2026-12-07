@@ -148,7 +148,7 @@ class Fetcher:
         if state:
             state_path = Path(str(state)).expanduser()
             if state_path.is_file():
-                host = urlparse(site.start_urls[0]).hostname or ""
+                host = urlparse(site.entry_url).hostname or ""
                 try:
                     state_data = read_state_data(state_path)
                 except ValueError as exc:
@@ -479,7 +479,7 @@ class Fetcher:
         except ValueError as exc:
             self.logger.warning("备用账号登录态读取失败：%s", exc)
             return False
-        host = urlparse(self.site.start_urls[0]).hostname or ""
+        host = urlparse(self.site.entry_url).hostname or ""
         extra = cookie_dict_from_data(data, host)
         header = bilibili.merge_cookie_header(self._explicit_cookie, extra)
         self._apply_cookie_header(header)

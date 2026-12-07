@@ -263,7 +263,7 @@ def build_parser() -> argparse.ArgumentParser:
     check = sub.add_parser("check", help="抓起始页并检查选择器命中情况")
     check.add_argument("site", help="站点 key")
     check.add_argument("--show", type=int, default=3, help="展示前几条样例（默认 3）")
-    check.add_argument("--url", help="覆盖起始 URL，只校验这一页")
+    check.add_argument("--url", help="指定样例页面；仅配置 sitemap 时默认取其中第一个匹配页面")
     check.add_argument("--keyword", help="关键词，替换 start_urls 里的 {keyword}")
     check.add_argument(
         "--var", action="append", metavar="NAME=VALUE",
@@ -310,7 +310,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     login = sub.add_parser("login", help="打开浏览器手动登录，保存 Cookie 供后续抓取使用")
     login.add_argument("site", help="站点 key")
-    login.add_argument("--url", help="要打开的登录页；默认取该站点第一个 start_urls")
+    login.add_argument("--url", help="要打开的登录页；默认取首个起始网址或 sitemap 地址")
     login.add_argument(
         "-o", "--out",
         help="登录态保存路径；默认 data/<站点>.storage.json",
@@ -321,7 +321,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     refresh = sub.add_parser("refresh", help="用登录态访问一次站点，刷新 Cookie 并回写")
     refresh.add_argument("site", help="站点 key")
-    refresh.add_argument("--url", help="用于保活的地址；默认取第一个 start_urls")
+    refresh.add_argument("--url", help="用于保活的地址；默认取首个起始网址或 sitemap 地址")
     refresh.add_argument("--delay", type=float, help="覆盖请求间隔（秒）")
     refresh.add_argument("--no-robots", action="store_true", help="忽略 robots.txt")
     refresh.add_argument("--user-agent", help="覆盖 User-Agent")
@@ -1093,14 +1093,17 @@ def _cmd_list(config: AppConfig) -> int:
     print(_pad("KEY", 22) + _pad("名称", 38) + _pad("页数", 6) + "起始 URL")
     print("-" * 100)
     for key, site in config.sites.items():
-        urls = "、".join(site.start_urls[:2])
-        if len(site.start_urls) > 2:
-            urls += " …"
+        if site.sitemap is not None:
+            urls = site.sitemap.url
+        else:
+            urls = "、".join(site.start_urls[:2])
+            if len(site.start_urls) > 2:
+                urls += " …"
         name = site.name + (" · 关键词" if site.needs_keyword else "")
         print(
             _pad(key, 22)
             + _pad(name, 38)
-            + _pad(str(site.max_pages), 6)
+            + _pad(str(site.page_limit), 6)
             + urls
         )
 
@@ -1260,9 +1263,7 @@ def _takeover_cli_login(
     from .account_login import takeover_login
 
     rule = site.login
-    target = (rule.url if rule is not None else "") or (
-        site.start_urls[0] if site.start_urls else ""
-    )
+    target = (rule.url if rule is not None else "") or site.entry_url
     print("需要你在浏览器里完成验证码 / 手机验证。")
     print(f"正在打开浏览器窗口：{target}")
     print("完成后回到终端按 Enter；也可以直接按 Ctrl+C 取消。")
@@ -1412,7 +1413,7 @@ def _cmd_accounts(site: SiteConfig, args: argparse.Namespace) -> int:
                     username=item.username,
                     password=item.password,
                     note=item.note,
-                    url=site.start_urls[0],
+                    url=site.entry_url,
                     cookie_text=item.cookie_text,
                     state_text=item.state_text,
                     make_primary=bool(args.primary and index == 0),
@@ -1456,7 +1457,7 @@ def _cmd_accounts(site: SiteConfig, args: argparse.Namespace) -> int:
             username=username,
             password=password,
             note=str(args.note or ""),
-            url=site.start_urls[0],
+            url=site.entry_url,
             cookie_text=cookie_text,
             state_text=state_text,
             make_primary=bool(args.primary),
@@ -1483,7 +1484,7 @@ def _cmd_login(site: SiteConfig, args: argparse.Namespace) -> int:
             site.key,
         )
     )
-    target = getattr(args, "url", "") or site.start_urls[0]
+    target = getattr(args, "url", "") or site.entry_url
     print(f"登录态保存到：{path}")
     print(f"即将打开浏览器：{target}")
     print("请在浏览器窗口里完成登录 / 验证码；完成后回到这里按 Enter。")
@@ -1542,7 +1543,7 @@ def _cmd_refresh(site: SiteConfig, args: argparse.Namespace) -> int:
             return 2
         site.delay = args.delay
 
-    target = getattr(args, "url", "") or site.start_urls[0]
+    target = getattr(args, "url", "") or site.entry_url
     target = target.replace("{keyword}", "").replace("{page}", "1")
     for name, value in (site.variables or {}).items():
         target = target.replace("{" + name + "}", str(value))

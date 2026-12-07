@@ -37,7 +37,9 @@ from .theme import (
     INPUT_BG,
     MUTED,
     TEXT,
-    apply_dark_titlebar,
+    DIALOG_X,
+    DIALOG_Y,
+    style_window,
 )
 from .widgets import (
     card,
@@ -56,6 +58,8 @@ _THEME_LABELS = (
 _SCALE_LABELS = (("90%", 0.9), ("100%", 1.0), ("110%", 1.1), ("125%", 1.25))
 _WEIGHT_LABELS = (("常规", "normal"), ("加粗", "bold"))
 _MOTION_LABELS = (("跟随系统", "auto"), ("始终开启", "on"), ("关闭", "off"))
+_EFFECT_LABELS = (("关闭", "off"), ("简洁（默认）", "simple"), ("丰富", "rich"))
+_BACKGROUND_LABELS = (("纯色", "plain"), ("点阵（默认）", "grid"), ("星轨", "orbit"))
 
 
 def _label_of(labels: tuple[tuple[str, object], ...], value: object) -> str:
@@ -119,7 +123,7 @@ class SettingsDialog(tk.Toplevel):
         self._on_save = on_save
         self._update_queue: "queue.Queue[str]" = queue.Queue()
 
-        outer = tk.Frame(self, bg=BG, padx=18, pady=16)
+        outer = tk.Frame(self, bg=BG, padx=DIALOG_X, pady=DIALOG_Y)
         outer.pack(fill="both", expand=True)
         wrap = card(outer)
         wrap.pack(fill="both", expand=True)
@@ -159,7 +163,7 @@ class SettingsDialog(tk.Toplevel):
         section_label(inner, "设置", "PREFERENCES").pack(anchor="w")
         tk.Label(
             inner,
-            text="界面 / 动效 / 主题 / 字重下次启动生效；网络覆盖对下一次抓取立即生效。",
+            text="主题 / 字号 / 字重 / 系统动画下次启动生效；动效强度、背景与网络覆盖保存后立即生效。",
             font=FONT_SMALL,
             fg=MUTED,
             bg=CARD,
@@ -182,7 +186,23 @@ class SettingsDialog(tk.Toplevel):
         self._build_row(inner, "主题", self._theme_var, _THEME_LABELS)
         self._build_row(inner, "字号缩放", self._scale_var, _SCALE_LABELS)
         self._build_row(inner, "字体粗细", self._weight_var, _WEIGHT_LABELS)
-        self._build_row(inner, "动效", self._motion_var, _MOTION_LABELS)
+        self._build_row(inner, "系统动画", self._motion_var, _MOTION_LABELS)
+        self._effects_var = tk.StringVar(
+            value=_label_of(_EFFECT_LABELS, self._base.effects)
+        )
+        self._background_var = tk.StringVar(
+            value=_label_of(_BACKGROUND_LABELS, self._base.background)
+        )
+        self._build_row(inner, "动效强度", self._effects_var, _EFFECT_LABELS)
+        self._build_row(inner, "背景", self._background_var, _BACKGROUND_LABELS)
+        tk.Label(
+            inner,
+            text="动效强度与背景保存后立即生效：简洁 = 数字滚动、趋势画入、卡片悬停、连线流动；"
+            "丰富 = 再加运行中呼吸、扫光、轨道卫星、抽屉滑入。「系统动画」选关闭，或 Windows "
+            "开了减少动画时，所有动效都会强制关闭。",
+            font=FONT_SMALL, fg=MUTED, bg=CARD, anchor="w", justify="left",
+            wraplength=430,
+        ).pack(fill="x", pady=(0, 8))
 
         self._auto_dedupe_var = tk.BooleanVar(value=self._base.auto_dedupe)
         ttk.Checkbutton(
@@ -447,9 +467,7 @@ class SettingsDialog(tk.Toplevel):
         self.protocol("WM_DELETE_WINDOW", lambda: self.destroy())
         self.bind("<Escape>", lambda _e: self.destroy())
         self.focus_set()
-        apply_dark_titlebar(self)
-        # 首次映射后系统会重建标题栏，再刷一次才不会留白
-        self.bind("<Map>", lambda _e: apply_dark_titlebar(self), add="+")
+        style_window(self)
         animate_window(self)
 
     # ------------------------------------------------------------------
@@ -543,6 +561,8 @@ class SettingsDialog(tk.Toplevel):
             ui_scale=_value_of(_SCALE_LABELS, self._scale_var.get()),
             font_weight=_value_of(_WEIGHT_LABELS, self._weight_var.get()),
             motion=_value_of(_MOTION_LABELS, self._motion_var.get()),
+            effects=_value_of(_EFFECT_LABELS, self._effects_var.get()),
+            background=_value_of(_BACKGROUND_LABELS, self._background_var.get()),
             auto_dedupe=self._auto_dedupe_var.get(),
             proxy=proxies[0] if proxies else "",
             proxies=proxies,

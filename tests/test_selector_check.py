@@ -6,10 +6,12 @@ from __future__ import annotations
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from unittest import mock
 from urllib.parse import quote_plus
 
-from crawler.config import CursorRule, FieldRule, ListRule, load_config
-from crawler.selector_check import analyze_page, fill_check_url, format_report_text
+from crawler.config import CursorRule, FieldRule, ListRule, SitemapRule, load_config
+from crawler.fetcher import Response
+from crawler.selector_check import analyze_page, fill_check_url, format_report_text, run_selector_check
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 ROOT = Path(__file__).resolve().parents[1]
@@ -127,6 +129,41 @@ class SelectorCheckTest(unittest.TestCase):
         self.assertEqual(
             fill_check_url(site, keyword="猫"), "https://example.com/list"
         )
+
+    def test_sitemap_check_uses_first_matching_content_page(self):
+        sitemap = "https://example.com/sitemap.xml"
+        page = "https://example.com/posts/quotes"
+        site = replace(self.site, start_urls=[], sitemap=SitemapRule(sitemap, include="/posts/"))
+        xml = (
+            "<urlset><url><loc>https://example.com/tags</loc></url>"
+            f"<url><loc>{page}</loc></url></urlset>"
+        )
+        with mock.patch("crawler.selector_check.Fetcher") as fetcher_class:
+            fetcher = fetcher_class.return_value.__enter__.return_value
+            fetcher.get_bytes.return_value = (xml.encode(), "application/xml", "")
+            fetcher.request.return_value = Response(page, 200, self.html)
+            report = run_selector_check(site)
+            fetcher.get_bytes.assert_called_once()
+            fetcher.request.assert_called_once_with(page)
+        self.assertEqual(report.url, page)
+        self.assertTrue(report.ok)
+
+    def test_sitemap_check_accepts_explicit_url_and_reports_empty_index(self):
+        sitemap = "https://example.com/sitemap.xml"
+        page = "https://example.com/posts/quotes"
+        site = replace(self.site, start_urls=[], sitemap=SitemapRule(sitemap))
+        with mock.patch("crawler.selector_check.Fetcher") as fetcher_class:
+            fetcher = fetcher_class.return_value.__enter__.return_value
+            fetcher.request.return_value = Response(page, 200, self.html)
+            self.assertTrue(run_selector_check(site, url=page).ok)
+            fetcher.get_bytes.assert_not_called()
+            fetcher.request.reset_mock()
+
+            fetcher.get_bytes.return_value = b"<urlset/>"
+            report = run_selector_check(site)
+            fetcher.request.assert_not_called()
+        self.assertIn("sitemap 没有可用页面", report.error)
+        self.assertEqual(report.url, sitemap)
 
     def test_invalid_json_payload_is_reported(self):
         report = analyze_page(

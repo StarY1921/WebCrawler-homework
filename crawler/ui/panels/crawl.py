@@ -57,6 +57,11 @@ class CrawlFlowMixin:
             (self.concurrency_spin, self.concurrency_var, "并发", int, 1, 4, "1–4"),
         )
         values: dict[str, float] = {}
+        site = self._current_site()
+        if site is not None and site.sitemap is not None:
+            self.pages_spin.configure(style="TSpinbox")
+            values["页数上限"] = site.page_limit
+            fields = fields[1:]
         problems: list[str] = []
         first_bad = None
         for spin, var, label, caster, low, high, span in fields:
@@ -328,12 +333,11 @@ class CrawlFlowMixin:
             if name in variables:
                 var.set(str(variables[name]))
         self._forced_state = str(spec.get("storage_state") or "") or None
-        pages = max(
-            1,
-            int(spec.get("max_pages") or spec.get("pages") or site.max_pages),
-        )
-        site.max_pages = pages
-        self.max_pages_var.set(str(pages))
+        pages = site.page_limit
+        if site.sitemap is None:
+            pages = max(1, int(spec.get("max_pages") or spec.get("pages") or pages))
+            site.max_pages = pages
+            self.max_pages_var.set(str(pages))
         self._append(f"一句话任务：现在抓一次（{key}，{pages} 页）")
         self._start()
 
@@ -356,7 +360,7 @@ class CrawlFlowMixin:
         if self._simple_mode:
             # 简单模式不读隐藏的参数框：直接用站点配置里的页数 / 间隔，
             # 条数不限、详情顺序抓取，输出 CSV+JSONL，开启自动去重时再加 SQLite。
-            max_pages = site.max_pages
+            max_pages = site.page_limit
             limit = 0
             delay = site.delay
             concurrency = 1
@@ -380,18 +384,19 @@ class CrawlFlowMixin:
             self.keyword_entry.focus_set()
             return
         variables = self._variable_values()
-        preview_url = fill_url(
-            site.start_urls[0],
-            keyword=keyword or "",
-            variables={**dict(site.variables), **variables},
-            page=1,
-        )
-        if site.cursor is not None:
-            preview_url = preview_url.replace(
-                "{cursor}", quote_plus(site.cursor.start)
+        if site.sitemap is not None:
+            preview_url = site.sitemap.url
+        else:
+            preview_url = fill_url(
+                site.entry_url,
+                keyword=keyword or "",
+                variables={**dict(site.variables), **variables},
+                page=1,
             )
+            if site.cursor is not None:
+                preview_url = preview_url.replace("{cursor}", quote_plus(site.cursor.start))
+            site.max_pages = max_pages
 
-        site.max_pages = max_pages
         site.delay = delay
         formats = self._effective_formats(
             site, ["both"] if self._simple_mode else [self.format_var.get()]
@@ -689,7 +694,7 @@ class CrawlFlowMixin:
     def _refresh_login_worker(self, site: SiteConfig, state: str) -> None:
         try:
             target = fill_url(
-                site.start_urls[0],
+                site.entry_url,
                 keyword="",
                 variables=site.variables,
                 page=1,

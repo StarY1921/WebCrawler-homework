@@ -11,7 +11,7 @@ from pathlib import Path
 
 import yaml
 
-from crawler.config import load_config
+from crawler.config import SitemapRule, load_config
 from crawler.fetcher import Fetcher
 from crawler.login import save_storage_state
 
@@ -114,6 +114,14 @@ class AccountFallbackTest(unittest.TestCase):
         with Fetcher(self.site, storage_state=str(self.bad)) as fetcher:
             with self.assertRaises(Exception):
                 fetcher.get(f"{self.base}/data")
+
+    def test_sitemap_without_start_urls_can_load_and_switch_login_state(self):
+        self.site.start_urls = []
+        self.site.sitemap = SitemapRule(f"{self.base}/sitemap.xml")
+        with Fetcher(self.site, storage_state=str(self.bad), fallback_states=[str(self.good)]) as fetcher:
+            self.assertEqual(fetcher.session.headers.get("Cookie"), "sid=bad")
+            resp = fetcher.get(f"{self.base}/data")
+        self.assertEqual(resp.status, 200)
 
     def test_login_redirect_switches(self):
         with Fetcher(

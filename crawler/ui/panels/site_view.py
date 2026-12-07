@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from tkinter import messagebox
+from tkinter import messagebox, simpledialog
 from typing import Optional
 
 from ...config import ConfigError, SiteConfig, load_config
@@ -132,9 +132,23 @@ class SiteViewMixin:
             note = "详情字段在详情页生效：可在浏览器里先打开一条详情页再点选。"
         else:
             mode, container, note = "unique", site.list_rule.container, ""
+        url = site.entry_url
+        if not site.start_urls and site.sitemap is not None:
+            report = self._last_check_report if self._last_check_key == site.key else None
+            if report is not None and report.status:
+                url = report.final_url
+            else:
+                url = (simpledialog.askstring(
+                    "样例页面", "请输入 Sitemap 中用于点选的页面网址。", parent=self.root,
+                ) or "").strip()
+                if not url:
+                    return
+                if not url.startswith(("http://", "https://")):
+                    self._toast("请输入以 http:// 或 https:// 开头的页面网址", WARN)
+                    return
         PickerDialog(
             self.root,
-            url=site.start_urls[0],
+            url=url,
             container=container,
             note=note,
             mode=mode,
