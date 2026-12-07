@@ -42,6 +42,9 @@ jobs:
       - name: Ruff
         run: python -m ruff check crawler tests tools launcher_gui.py
 
+      - name: Import contracts
+        run: python -c "from importlinter.cli import lint_imports; raise SystemExit(lint_imports(no_cache=True, no_logo=True))"
+
       - name: Unit tests
         run: python -m unittest discover -s tests -t .
 

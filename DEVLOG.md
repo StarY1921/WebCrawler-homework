@@ -1957,6 +1957,25 @@
 - 本机用两列、2 万行、每条正文 512 个字符的样本运行仅导出 XLSX 的采集管线。Python 跟踪到的峰值分配从 14.55 MiB 降至 0.41 MiB。计量包括采集管线初始化、逐条写入和关闭，重新打开工作簿后核对了行数。
 - 当前开发工作区通过编译、Ruff 和 708 项离线测试。命令行用本地示例运行 `--format all`，逐行比对了 Excel、CSV、JSONL 和 SQLite 的 5 条结果。
 
+### 2026-12-07 · 抽取抓取编排并加上架构契约（未升版）
+
+- **目标**：按 `docs/架构优化方案.md` 降低「改一处抓取流程要同时改命令行和界面」的成本，行为保持不变，不升版本。
+- **做了什么**：
+  - 新增 `crawler/runner.py`（`CrawlRequest` / `CrawlRunner` / `RunEvents` / `RunResult`）。命令行 `run` 和界面工作线程都改为调用它。页数、间隔、抖动、临时 sitemap / 正文提取用 `dataclasses.replace` 作用在副本上。
+  - 开发依赖增加 `import-linter`。`.importlinter` 禁止 `crawler.*` 引用 `crawler.ui`，只放行 `crawler.gui`。`tools/check.ps1` 与 CI 都会跑。
+  - 在不认识 `<?>` 的 Tk 上，帮助键改绑 `<question>`，否则主窗口在快捷键绑定时直接退出，界面测试也起不来。
+- **关键决定 / 放弃的方案**：
+  - 先做方案里的 P0 和 P1。P2（把 `cli.py` 拆成包）收益低于 P1，搬家容易让 `--help` 文本漂移，留到编排稳定之后。
+  - P3（用控制器替换界面 mixin）需要整份手测清单，一次改动面太大，本轮只把抓取编排从 mixin 里拿走，mixin 仍负责控件和参数。
+  - P4（输出格式注册表、拆 `config.py`）按方案自己的 Rule of Three 暂缓：还没有第三个同类实现。
+  - 本地 API 和计划任务继续起命令行子进程，不直接调服务层。方案里也建议先保持隔离。
+  - `retry` / `refresh` 仍会临时改 `site.delay`。它们不在两套重复编排里，本轮不动。
+  - dry-run 仍然不建 Pipeline，重复条会计入「写入」。这是原来的命令行计数，没有顺手改。
+  - 界面的「完成」消息改在输出文件关闭之后发出，和命令行打印摘要的顺序对齐，避免 Windows 上文件还开着就被打开。
+  - 不升版本。README 徽章上的测试数从过时的 679 改成当前的 719（本轮之前 DEVLOG 已记到 708）。
+- **验证**：`compileall`、ruff、import-linter 通过。全量 719 项离线测试通过。往 `crawler/parser.py` 加一行 `from .ui.theme import BG` 后契约变为 BROKEN，已撤回该行。本环境不是 Windows，没有跑 `build_exe.ps1`。
+- **未决 / 下次入口**：P2 CLI 拆包、P3 界面组合化、P4 注册表。见 `docs/架构优化方案.md`。
+
 ### 条目模板
 
 ```

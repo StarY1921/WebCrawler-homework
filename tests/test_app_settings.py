@@ -60,6 +60,74 @@ class AppSettingsPersistenceTest(unittest.TestCase):
             self.assertEqual(app.run_url_var.get(), sitemap)
             self.assertEqual(app._max_pages_run, 12000)
 
+    def test_run_overrides_stay_on_the_request_not_the_site(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            config_path = base / "sites.yaml"
+            config_path.write_text(
+                "defaults: {delay: 1.5}\nsites:\n  quotes:\n"
+                "    name: 名言\n"
+                "    start_urls: [https://example.com/]\n"
+                "    list: {container: div.quote, fields: {text: span.text}}\n"
+                "    max_pages: 1\n"
+                "    output: data/quotes\n",
+                encoding="utf-8",
+            )
+            root = tk.Tk()
+            self.addCleanup(root.destroy)
+            root.withdraw()
+            app = CrawlerApp(
+                root, base, config_path, load_config(config_path),
+                settings=Settings(site="quotes", simple_mode=False, max_pages=0),
+            )
+            app.max_pages_var.set("4")
+            app.delay_var.set("0.2")
+            site = app.config.sites["quotes"]
+            with mock.patch("crawler.ui.panels.crawl.threading.Thread") as thread:
+                app._start()
+            worker_args = thread.call_args.kwargs["args"]
+            self.assertEqual(worker_args[9], 4)
+            self.assertEqual(worker_args[10], float("0.2"))
+            self.assertEqual(site.max_pages, 1)
+            self.assertEqual(site.delay, 1.5)
+
+            app.worker = None
+            app._simple_mode = True
+            with mock.patch("crawler.ui.panels.crawl.threading.Thread") as thread:
+                app._start()
+            worker_args = thread.call_args.kwargs["args"]
+            self.assertEqual(worker_args[9], 1)
+            self.assertEqual(worker_args[10], 1.5)
+            self.assertEqual(site.max_pages, 1)
+            self.assertEqual(site.delay, 1.5)
+
+    def test_run_task_now_does_not_rewrite_site_pages(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            config_path = base / "sites.yaml"
+            config_path.write_text(
+                "defaults: {}\nsites:\n  quotes:\n"
+                "    name: 名言\n"
+                "    start_urls: [https://example.com/]\n"
+                "    list: {container: div.quote, fields: {text: span.text}}\n"
+                "    max_pages: 1\n"
+                "    output: data/quotes\n",
+                encoding="utf-8",
+            )
+            root = tk.Tk()
+            self.addCleanup(root.destroy)
+            root.withdraw()
+            app = CrawlerApp(
+                root, base, config_path, load_config(config_path),
+                settings=Settings(site="quotes", simple_mode=True),
+            )
+            site = app.config.sites["quotes"]
+            with mock.patch("crawler.ui.panels.crawl.threading.Thread") as thread:
+                app._run_task_now({"site": "quotes", "max_pages": 4, "keyword": ""})
+            self.assertEqual(site.max_pages, 1)
+            self.assertEqual(thread.call_args.kwargs["args"][9], 4)
+            self.assertIsNone(app._once_max_pages)
+
     def test_save_keeps_scheduled_tasks_and_llm_fields(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp) / "app"

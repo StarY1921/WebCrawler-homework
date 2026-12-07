@@ -2,7 +2,7 @@
 
 [![Version](https://img.shields.io/badge/version-1.38.5-D9F24B)](https://github.com/StarY1921/WebCrawler-homework)
 [![Python](https://img.shields.io/badge/python-3.9%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![Tests](https://img.shields.io/badge/tests-679-brightgreen)](tests)
+[![Tests](https://img.shields.io/badge/tests-719-brightgreen)](tests)
 [![Platform](https://img.shields.io/badge/platform-Windows-0078D4?logo=windows)](https://www.microsoft.com/windows)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -32,7 +32,7 @@
 - 抗封禁加固：`header_preset`（chrome / api / mobile 请求头）、`strict_delay`（同域名全局排队，并发不叠加速率）、`max_consecutive_errors`（连续失败熔断，避免空转）
 - 任务巡检：定时任务类型新增「任务巡检」，每天检查运行历史与系统计划任务，异常时发 Webhook；`tasks --create-task --webhook ...` 一条命令注册
 - 实验功能（1.38.0）：字段选择器支持 `jsonld:` / `meta:` / `microdata:` 结构化数据；站点可配 `sitemap` 把它列出的每个网址当一页抓；`extract` 给每条数据补 `_text`（正文）与 `_markdown` 两列，适合喂大模型。命令行临时试：`--sitemap URL`、`--extract`
-- CI：GitHub Actions 在 Windows 上跑 ruff + 679 个测试 + 模板校验；打 `v*` tag 自动打包 exe 并发 Release；Actions 页可手动「Run workflow」，同一分支的新推送会自动取消上一轮
+- CI：GitHub Actions 在 Windows 上跑 ruff + import-linter + 719 个测试 + 模板校验；打 `v*` tag 自动打包 exe 并发 Release；Actions 页可手动「Run workflow」，同一分支的新推送会自动取消上一轮
 - 站点模板市场：内置 8 个可直接运行的模板（练习站 / 搜索 / 视频 / 新闻），界面「站点库 → 模板市场」一键添加，也能把现有站点导出成模板或从文件 / URL 导入
 - 登录接管：自动登录遇到验证码 / 短信 / 扫码时，账号窗口点「人工接管」（或 `accounts login <站点> <账号> --takeover`）打开可见浏览器，由本人完成后把这份账号的 Cookie 加密存下来；不识别、不绕过验证码
 - 运行历史与任务健康：每轮写一条 `data/run-history.jsonl`；`tasks` 命令或界面「定时任务 → 任务健康」看上次运行、条数、失败与超期，可核对 Windows 计划任务是否还在；`tasks --webhook` 可在有异常时发告警，适合每日巡检
@@ -61,7 +61,7 @@
 - 账号密码自动登录：配置 `login` 选择器后，无验证码的普通表单会自动填表并保存登录态；验证码 / 2FA 一律停下交给人，不破解；需要时可用「人工接管」在可见浏览器里完成后保存
 - 账号文件与登录态都用 Windows DPAPI 加密，密码不回显、不进日志；支持 Cookie 头、storage_state、CSV / JSON 批量导入
 - 界面：保留石墨酸柠 / 冷钢灰配色，卡片改为圆角面板、按钮改为胶囊形，中文用微软雅黑、数字用 Segoe UI，整体更接近网页仪表盘
-- 附带 679 个离线测试，不联网也能验证整条链路
+- 附带 719 个离线测试，不联网也能验证整条链路
 
 ## 文档地图
 
@@ -98,6 +98,7 @@ web-crawler/
 │   ├── smart_search.py        # 一句话识别站点 / 关键词（本地规则）
 │   ├── task_intent.py         # 一句话定时任务解析（频率 / 时间 / 告警）
 │   ├── spider.py              # 翻页调度、详情页补字段、错误统计
+│   ├── runner.py              # 一次抓取的编排（命令行与界面共用）
 │   ├── pipeline.py            # 去重 + CSV/JSONL/SQLite/Excel/MySQL 增量写入
 │   ├── storage.py             # SQLite 存储（跨次去重）
 │   ├── storage_mysql.py       # MySQL 存储（跨次去重）
@@ -155,11 +156,12 @@ web-crawler/
 ├── DEVLOG.md                  # 开发日志：每轮的目标、取舍、验证与下一步（接手时看）
 ├── tools/                     # 素材生成 / 界面截图 / 系统体检 / 存档打包 / API 余额脚本
 ├── ruff.toml                  # 静态检查规则（只保留语法/未定义/未使用导入等高信号项）
-├── requirements-dev.txt       # 开发检查工具（ruff）
+├── requirements-dev.txt       # 开发检查工具（ruff、import-linter）
 ├── WebCrawler/                # 可直接双击的成品目录（exe + 配置 + 素材，构建产物）
 ├── data/                      # 抓取输出（运行时生成，不提交）
 ├── docs/
 │   ├── 维护者手册.md           # 架构、扩展、测试、发版与交接（开发者看）
+│   ├── 架构优化方案.md         # 架构优化：已落地与仍计划的部分
 │   ├── gui.png                # 界面截图
 │   ├── 配置化网页爬虫-技术说明.docx   # 一页纸技术说明（对外介绍用）
 │   └── 待解决问题清单.docx      # 交付评审：现状、风险与待确认项
@@ -246,7 +248,7 @@ python -m crawler check quotes
 # 5. 正式抓取
 python -m crawler run quotes
 
-# 6. 开发检查（可选）：compileall + ruff + 全量测试
+# 6. 开发检查（可选）：compileall + ruff + import-linter + 全量测试
 pip install -r requirements-dev.txt
 powershell -ExecutionPolicy Bypass -File tools\check.ps1
 ```
@@ -1476,6 +1478,7 @@ python -m unittest discover -s tests -t . -v
 - `test_storage.py`：SQLite 唯一键、跨次持久化、按站点计数
 - `test_mysql.py`：MySQL 标识符校验、长唯一键摘要、缺少连接配置时提前报错
 - `test_spider.py`：起本地 HTTP 服务，完整走一遍翻页 + 详情页 + 去重 + 落盘；暂停 / 停止回调
+- `test_runner.py`：命令行和界面共用的一轮抓取；条数上限、失败清单、快照，以及临时页数不写回站点配置
 - `test_fetcher.py`：重定向逐跳检查 robots、`Crawl-delay` 记录与限速、代理池轮换与 UA 池切换
 - `test_cdp.py`：浏览器路径选择、`WEBCRAWLER_BROWSER` 覆盖、启动参数与点选回调数据解析（不启动浏览器）
 - `test_cli.py`：`check` 命中 0 条 / 出错时的退出码、SQLite / MySQL 写库失败的友好提示、环境变量端口回退

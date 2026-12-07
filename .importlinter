@@ -1,0 +1,28 @@
+[importlinter]
+root_packages =
+    crawler
+
+# 核心可以给界面用，界面不能被核心反过来依赖。
+# crawler.gui 是历史兼容入口，只负责把 crawler.ui 转出去，单独放行。
+# 用 crawler.* 而不是 crawler.**：后者会把 crawler.ui 自己的内部导入也算违规。
+# crawler.ui 与 forbidden 重叠，这一对会被跳过；其余同级模块仍要检查。
+
+[importlinter:contract:core-modules-do-not-import-ui]
+name = Core modules must not import the UI
+type = forbidden
+source_modules =
+    crawler.*
+forbidden_modules =
+    crawler.ui
+ignore_imports =
+    crawler.gui -> crawler.ui
+
+[importlinter:contract:package-init-does-not-import-ui]
+name = Package init must not import the UI
+type = forbidden
+source_modules =
+    crawler
+forbidden_modules =
+    crawler.ui
+    crawler.ui.**
+as_packages = False

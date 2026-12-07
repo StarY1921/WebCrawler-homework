@@ -19,13 +19,10 @@ from ... import scheduler as sched
 from ...config import SiteConfig
 from ...failures import FailureStore, failure_path
 from ...fetcher import Fetcher
-from ...http_cache import cache_path_for
 from ...llm import parse_smart_query_llm
-from ...pipeline import Pipeline
 from ...retry import merge_outputs, retry_all_failures
+from ...runner import CrawlRequest, CrawlRunner, RunEvents
 from ...smart_search import available_names, parse_smart_query
-from ...snapshot import compare_and_save
-from ...spider import Spider, StopCrawl
 from ...task_intent import parse_task_intent
 from ...urlfill import fill_url
 from ..common import LLM_MAX_CALLS_PER_SESSION, clip_url as _clip_url
@@ -336,12 +333,16 @@ class CrawlFlowMixin:
         pages = site.page_limit
         if site.sitemap is None:
             pages = max(1, int(spec.get("max_pages") or spec.get("pages") or pages))
-            site.max_pages = pages
+            # 只覆盖这一轮。简单模式不读输入框，所以记在一次性字段上。
+            self._once_max_pages = pages
             self.max_pages_var.set(str(pages))
         self._append(f"一句话任务：现在抓一次（{key}，{pages} 页）")
         self._start()
 
     def _start(self, from_queue: bool = False) -> None:
+        # 一句话任务的页数只生效一次；没跑成也不能留到下一轮简单模式。
+        once_pages = getattr(self, "_once_max_pages", None)
+        self._once_max_pages = None
         if self.worker is not None and self.worker.is_alive():
             return
         if self._check_running:
@@ -360,7 +361,7 @@ class CrawlFlowMixin:
         if self._simple_mode:
             # 简单模式不读隐藏的参数框：直接用站点配置里的页数 / 间隔，
             # 条数不限、详情顺序抓取，输出 CSV+JSONL，开启自动去重时再加 SQLite。
-            max_pages = site.page_limit
+            max_pages = site.page_limit if once_pages is None else int(once_pages)
             limit = 0
             delay = site.delay
             concurrency = 1
@@ -395,9 +396,7 @@ class CrawlFlowMixin:
             )
             if site.cursor is not None:
                 preview_url = preview_url.replace("{cursor}", quote_plus(site.cursor.start))
-            site.max_pages = max_pages
 
-        site.delay = delay
         formats = self._effective_formats(
             site, ["both"] if self._simple_mode else [self.format_var.get()]
         )
@@ -480,7 +479,7 @@ class CrawlFlowMixin:
             target=self._crawl_worker,
             args=(
                 site, out_base, formats, limit, overrides, keyword,
-                variables, concurrency, storage_state,
+                variables, concurrency, storage_state, max_pages, delay,
             ),
             daemon=True,
         )
@@ -497,160 +496,116 @@ class CrawlFlowMixin:
         variables: Optional[dict] = None,
         concurrency: int = 1,
         storage_state: Optional[str] = None,
+        max_pages: int = 1,
+        delay: float = 1.0,
     ) -> None:
-        pipeline: Optional[Pipeline] = None
-        accepted = 0
         overrides = overrides or {}
 
-        try:
-            pipeline = Pipeline(
-                out_base,
-                formats,
-                site.field_names,
-                site.unique_by,
-                logger=logger,
-                site_key=site.key,
-                mysql=self._mysql_options() if "mysql" in formats else None,
-            )
-            fetcher = Fetcher(
-                site,
-                logger=logger,
-                use_cache=True,
-                cache_path=cache_path_for(out_base),
-                storage_state=storage_state or self._login_state_for(site),
-                **overrides,
-            )
-
-            # 列表页 / 详情页失败都进失败清单，之后可只补这些页
-            failure_store: Optional[FailureStore] = FailureStore(
-                failure_path(out_base), site=site.key, logger=logger
-            )
-
-            def on_page_error(
-                stage: str, url: str, reason: str, item: Optional[dict] = None
-            ) -> None:
-                if failure_store is not None:
-                    failure_store.record(stage, url, reason, item=item)
-                self.ui_queue.put(
-                    (
-                        "page_error",
-                        {"stage": stage, "url": url, "reason": reason},
-                    )
-                )
-
-            def on_item(item) -> bool:
-                nonlocal accepted
-                if self.stop_event.is_set():
-                    raise StopCrawl()
-                if limit and accepted >= limit:
-                    raise StopCrawl()
-
-                if pipeline.add(item):
-                    accepted += 1
-                    self.ui_queue.put(("progress", accepted))
-                    self.ui_queue.put(("item", item))
-                    return True
+        def on_item(item, accepted: bool, count: int) -> None:
+            if accepted:
+                self.ui_queue.put(("progress", count))
+                self.ui_queue.put(("item", item))
+            else:
                 self.ui_queue.put(("dup", 1))
-                return False
 
-            def on_progress(stats, phase: str, url: str) -> None:
-                self.ui_queue.put(
-                    (
-                        "live",
-                        {
-                            "pages": stats.pages,
-                            "items": stats.items,
-                            "dups": stats.duplicates,
-                            "errors": stats.errors,
-                            "details": stats.detail_pages,
-                            "phase": phase,
-                            "url": url,
-                        },
-                    )
+        def on_progress(stats, phase: str, url: str) -> None:
+            self.ui_queue.put(
+                (
+                    "live",
+                    {
+                        "pages": stats.pages,
+                        "items": stats.items,
+                        "dups": stats.duplicates,
+                        "errors": stats.errors,
+                        "details": stats.detail_pages,
+                        "phase": phase,
+                        "url": url,
+                    },
                 )
+            )
 
-            try:
-                downloader = None
-                if site.download is not None:
-                    from ...download import Downloader
+        def on_page_error(
+            stage: str, url: str, reason: str, _item: Optional[dict] = None
+        ) -> None:
+            self.ui_queue.put(
+                (
+                    "page_error",
+                    {"stage": stage, "url": url, "reason": reason},
+                )
+            )
 
-                    downloader = Downloader(
-                        site.download,
-                        fetcher,
-                        logger=logger,
-                        base_dir=self.base_dir,
-                    )
-                spider = Spider(
-                    site,
-                    fetcher,
-                    on_item,
-                    logger=logger,
-                    should_stop=self.stop_event.is_set,
-                    keyword=keyword,
-                    variables=variables,
-                    max_items=limit or None,
-                    should_skip=pipeline.contains if pipeline is not None else None,
+        try:
+            # 页数和间隔只放进这一轮的请求，不改站点对象本身。
+            request = CrawlRequest(
+                site=site,
+                output=out_base,
+                formats=formats,
+                limit=limit or None,
+                keyword=keyword,
+                variables=dict(variables or {}),
+                concurrency=concurrency,
+                storage_state=storage_state or self._login_state_for(site),
+                use_cache=True,
+                user_agents=overrides.get("user_agents"),
+                proxies=overrides.get("proxies"),
+                proxy=overrides.get("proxy"),
+                cookie=overrides.get("cookie"),
+                mysql=self._mysql_options() if "mysql" in formats else None,
+                download_base_dir=self.base_dir,
+                max_pages=None if site.sitemap is not None else max_pages,
+                delay=delay,
+            )
+            result = CrawlRunner(
+                request,
+                logger=logger,
+                events=RunEvents(
+                    on_item=on_item,
                     on_progress=on_progress,
-                    should_pause=self.pause_event.is_set,
                     on_page_error=on_page_error,
-                    concurrency=concurrency,
-                    downloader=downloader,
-                )
-                stats = spider.run()
-                if stats.errors == 0 and spider.snapshot:
-                    change = compare_and_save(
-                        out_base,
-                        spider.snapshot,
-                        site_key=site.key,
-                        field_names=site.field_names,
-                    )
-                    stats.added = change.added
-                    stats.changed = change.changed
-                    if change.baseline:
-                        logger.info("变更检测：已建立快照基线")
-                    elif change.has_change:
-                        logger.info(
-                            "变更检测：新增 %d 条 / 变化 %d 条",
-                            change.added,
-                            change.changed,
-                        )
-                if fetcher.cache_hits:
+                    should_stop=self.stop_event.is_set,
+                    should_pause=self.pause_event.is_set,
+                ),
+                fetcher_logger=logger,
+            ).run()
+            change = result.change
+            if change is not None:
+                if change.baseline:
+                    logger.info("变更检测：已建立快照基线")
+                elif change.has_change:
                     logger.info(
-                        "缓存命中 %d 页（304，未重新下载正文）", fetcher.cache_hits
+                        "变更检测：新增 %d 条 / 变化 %d 条",
+                        change.added,
+                        change.changed,
                     )
-                risk = fetcher.risk_summary()
-                pending_failures = (
-                    failure_store.count_pending() if failure_store is not None else 0
+            if result.cache_hits:
+                logger.info(
+                    "缓存命中 %d 页（304，未重新下载正文）", result.cache_hits
                 )
-            finally:
-                fetcher.close()
-                if failure_store is not None:
-                    failure_store.close()
-
+            risk = result.risk
             if risk:
                 logger.info(
                     "本轮风控 %d 次（刷新 Cookie %d 次）：%s",
                     risk["hits"], risk["refreshes"], risk.get("last", ""),
                 )
                 self.ui_queue.put(("risk", risk))
-            self.ui_queue.put(("failures", pending_failures))
-
+            self.ui_queue.put(("failures", result.pending_failures))
+            stored_total = result.pipeline.total() if result.pipeline is not None else None
+            mysql_target = (
+                result.pipeline.mysql_target() if result.pipeline is not None else None
+            )
             self.ui_queue.put(
                 (
                     "done",
-                    stats,
-                    [str(path) for path in pipeline.paths],
+                    result.stats,
+                    [str(path) for path in result.output_paths],
                     out_base,
-                    pipeline.total(),
-                    pipeline.mysql_target(),
+                    stored_total,
+                    mysql_target,
                 )
             )
         except Exception as exc:  # noqa: BLE001 - 任何异常都要反馈到界面
             logger.exception("抓取过程出错")
             self.ui_queue.put(("error", str(exc)))
-        finally:
-            if pipeline is not None:
-                pipeline.close()
 
     # ------------------------------------------------------------------
     # 失败重跑

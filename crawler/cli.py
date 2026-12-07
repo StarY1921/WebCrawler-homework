@@ -50,15 +50,14 @@ from .alerts import ALERT_MODES, AlertError, send_alert, should_alert
 from .failures import FailureStore, failure_path
 from .fetcher import Fetcher
 from .history import record_run
-from .http_cache import cache_path_for
 from .login import login_site, login_state_path, state_base_dir, state_cookies, state_summary
 from .paths import bundled_root, resolve_config
 from .pipeline import Pipeline, with_auto_dedupe
 from .quality import format_quality_line
 from .retry import merge_outputs, retry_all_failures
+from .runner import CrawlRequest, CrawlRunner, RunEvents
 from .selector_check import format_report_text, run_selector_check
-from .snapshot import compare_and_save, diff_lines
-from .spider import Spider, StopCrawl
+from .snapshot import diff_lines
 from .storage_mysql import MysqlError
 
 logger = logging.getLogger("crawler")
@@ -1750,24 +1749,21 @@ def _cmd_run(site: SiteConfig, args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
 
-    # 命令行参数覆盖配置文件，方便临时试跑而不改 YAML
+    # 命令行参数只覆盖这一轮，不写回内存里的站点配置。
     if args.max_pages is not None:
         if args.max_pages < 1:
             print("--max-pages 必须 >= 1", file=sys.stderr)
             return 2
-        site.max_pages = args.max_pages
 
     if args.delay is not None:
         if args.delay < 0:
             print("--delay 不能为负数", file=sys.stderr)
             return 2
-        site.delay = args.delay
 
     if args.jitter is not None:
         if args.jitter < 0:
             print("--jitter 不能为负数", file=sys.stderr)
             return 2
-        site.jitter = args.jitter
 
     if args.limit is not None and args.limit < 1:
         print("--limit 必须 >= 1", file=sys.stderr)
@@ -1782,19 +1778,21 @@ def _cmd_run(site: SiteConfig, args: argparse.Namespace) -> int:
         logger.warning("已关闭 robots.txt 检查，请确认你有权抓取该站点")
 
     # 实验功能（1.38.0）：命令行临时开 sitemap / 正文提取，不用改 YAML
+    sitemap_rule = None
     sitemap_url = str(getattr(args, "sitemap", "") or "").strip()
     if sitemap_url:
         try:
-            site.sitemap = SitemapRule.parse(sitemap_url, f"站点 {site.key}.sitemap")
+            sitemap_rule = SitemapRule.parse(sitemap_url, f"站点 {site.key}.sitemap")
         except ConfigError as exc:
             print(str(exc), file=sys.stderr)
             return 2
         logger.info(
             "sitemap 模式：%s（最多 %d 页，max_pages 在此模式下不生效）",
-            sitemap_url, site.sitemap.max_urls,
+            sitemap_url, sitemap_rule.max_urls,
         )
+    extract_rule = None
     if getattr(args, "extract", False):
-        site.extract = ExtractRule()
+        extract_rule = ExtractRule()
         logger.info("正文提取已开启：输出会多出 _text 与 _markdown 两列")
 
     formats = with_auto_dedupe(
@@ -1812,103 +1810,45 @@ def _cmd_run(site: SiteConfig, args: argparse.Namespace) -> int:
             "create_database": not args.mysql_no_create_db,
         }
 
-    pipeline: Optional[Pipeline] = None
-    if not args.dry_run:
-        pipeline = Pipeline(
-            args.out or site.output,
-            formats,
-            site.field_names,
-            site.unique_by,
-            logger=logger,
-            site_key=site.key,
-            mysql=mysql_options,
-        )
+    output = args.out or site.output
 
-    # 失败清单：列表页 / 详情页失败都记下来，之后可用 `retry` 补跑
-    failure_store: Optional[FailureStore] = None
-    if not args.dry_run:
-        failure_store = FailureStore(
-            failure_path(args.out or site.output), site=site.key, logger=logger
-        )
+    def on_item(item: Dict[str, Any], accepted: bool, count: int) -> None:
+        if accepted and (count <= 3 or count % 20 == 0):
+            logger.info("第 %d 条：%s", count, _preview(item))
 
-    def on_page_error(
-        stage: str, url: str, reason: str, item: Optional[Dict[str, Any]] = None
-    ) -> None:
-        if failure_store is not None:
-            failure_store.record(stage, url, reason, item=item)
-
-    accepted = 0
-
-    def on_item(item: Dict[str, Any]) -> bool:
-        nonlocal accepted
-
-        # 达到 limit 时在"处理下一条之前"抛出，保证统计数字准确
-        if args.limit is not None and accepted >= args.limit:
-            raise StopCrawl()
-
-        ok = True if pipeline is None else pipeline.add(item)
-        if ok:
-            accepted += 1
-            if accepted <= 3 or accepted % 20 == 0:
-                logger.info("第 %d 条：%s", accepted, _preview(item))
-        return ok
-
-    pending_failures = 0
-    spider: Optional[Spider] = None
-    downloader: Any = None
-    state, fallback_states = _prepare_run_state(site, args, logger)
-    try:
-        with Fetcher(
-            site,
+    result = CrawlRunner(
+        CrawlRequest(
+            site=site,
+            output=output,
+            formats=formats,
+            limit=args.limit,
+            keyword=keyword,
+            variables=variables,
+            concurrency=concurrency,
+            use_cache=not args.no_cache,
+            dry_run=bool(args.dry_run),
             respect_robots=False if args.no_robots else None,
             user_agent=args.user_agent,
             user_agents=args.ua_pool,
             proxies=args.proxy_pool,
-            storage_state=state,
-            fallback_states=fallback_states,
-            use_cache=not args.no_cache,
-            cache_path=cache_path_for(args.out or site.output),
-        ) as fetcher:
-            if site.download is not None and not args.dry_run:
-                from .download import Downloader
-
-                downloader = Downloader(
-                    site.download,
-                    fetcher,
-                    logger=logger,
-                    base_dir=state_base_dir(Path(str(args.config))),
-                )
-            spider = Spider(
-                site, fetcher, on_item, logger,
-                keyword=keyword, variables=variables, max_items=args.limit,
-                should_skip=pipeline.contains if pipeline is not None else None,
-                on_page_error=on_page_error,
-                concurrency=concurrency,
-                downloader=downloader,
-            )
-            stats = spider.run()
-            cache_hits = fetcher.cache_hits
-            risk = fetcher.risk_summary()
-            if failure_store is not None:
-                pending_failures = failure_store.count_pending()
-    finally:
-        if failure_store is not None:
-            failure_store.close()
-        if pipeline is not None:
-            pipeline.close()
-
-    # 变更检测：有一页失败时数据不完整，不拿它当基线，避免误报
-    change = None
-    if spider is not None and stats.errors == 0 and spider.snapshot:
-        change = compare_and_save(
-            args.out or site.output,
-            spider.snapshot,
-            site_key=site.key,
-            field_names=site.field_names,
-            save=not args.dry_run,
-        )
-        stats.added = change.added
-        stats.changed = change.changed
+            mysql=mysql_options,
+            download_base_dir=state_base_dir(Path(str(args.config))),
+            max_pages=args.max_pages,
+            delay=args.delay,
+            jitter=args.jitter,
+            sitemap=sitemap_rule,
+            extract=extract_rule,
+            prepare_storage_state=lambda: _prepare_run_state(site, args, logger),
+        ),
+        logger=logger,
+        events=RunEvents(on_item=on_item),
+    ).run()
+    stats = result.stats
+    pipeline = result.pipeline
+    cache_hits = result.cache_hits
+    risk = result.risk
+    pending_failures = result.pending_failures
+    change = result.change
 
     _print_summary(
         site, stats, pipeline, args,
