@@ -1991,10 +1991,11 @@ class CrawlerApp(
             "<Control-comma>",
             lambda _event: (self._open_settings(), "break")[1],
         )
-        self.root.bind(
-            "<?>",
-            self._handle_help_key,
-        )
+        # 问号键。Windows 的 Tk 认 "<?>"；部分 Linux Tk 只认 keysym question。
+        try:
+            self.root.bind("<?>", self._handle_help_key)
+        except tk.TclError:
+            self.root.bind("<question>", self._handle_help_key)
         # Ctrl+1–4 保持原来的四个视图，流水线是新增的 Ctrl+5
         for index, key in enumerate(
             ("collect", "site", "log", "result", "flow"), start=1
