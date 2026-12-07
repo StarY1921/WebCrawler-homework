@@ -485,26 +485,36 @@ def build_parser() -> argparse.ArgumentParser:
     probe.add_argument("-v", "--verbose", action="store_true", default=argparse.SUPPRESS)
 
     templates = sub.add_parser(
-        "templates", help="站点模板市场：列出 / 预览 / 添加 / 导入 / 导出模板"
+        "templates",
+        help="站点模板市场：列出 / 预览 / 添加 / 导入 / 导出模板，以及离线站点包",
     )
     templates.add_argument(
-        "action", choices=("list", "show", "add", "import", "export"),
+        "action",
+        choices=("list", "show", "add", "import", "export", "import-pack", "export-pack"),
         help="list=列模板，show=看 YAML，add=添加到站点，"
-        "import=导入模板文件/URL，export=把现有站点导出成模板",
+        "import=导入模板文件/URL，export=把现有站点导出成模板，"
+        "import-pack=导入离线站点包 zip，export-pack=把站点打成离线站点包",
     )
     templates.add_argument(
         "id", nargs="?",
         help="list=搜索词（可空），show/add=模板 id，import=文件路径或 URL，"
-        "export=站点 key",
+        "export / export-pack=站点 key，import-pack=zip 路径",
     )
-    templates.add_argument("path", nargs="?", help="export 时的输出文件")
+    templates.add_argument(
+        "path", nargs="?", help="export 的输出文件，或 export-pack 的 zip"
+    )
     templates.add_argument("--category", default="", help="按分类过滤（list）")
     templates.add_argument("--json", action="store_true", help="以 JSON 输出（list）")
     templates.add_argument("--key", help="add 时的站点 key，默认用模板 id")
     templates.add_argument(
         "--keep-existing", action="store_true", help="add 时同名站点不覆盖"
     )
-    templates.add_argument("--name", help="export 时的模板显示名称")
+    templates.add_argument("--name", help="export / export-pack 时的显示名称")
+    templates.add_argument(
+        "--fixtures",
+        default="",
+        help="export-pack 时的样本目录（HTML / JSON）；站点已配置 fixtures 时可省略",
+    )
     templates.add_argument("-c", "--config", **_COMMON_AFTER)
     templates.add_argument("-v", "--verbose", action="store_true", default=argparse.SUPPRESS)
 
@@ -961,9 +971,10 @@ def _cmd_probe(args: argparse.Namespace) -> int:
 
 
 def _cmd_templates(config: AppConfig, args: argparse.Namespace) -> int:
-    """站点模板市场：list / show / add / import / export。"""
+    """站点模板市场：list / show / add / import / export，以及离线站点包。"""
     import yaml
 
+    from .site_pack import SitePackError, export_site_pack, import_site_pack
     from .templates import (
         TemplateError,
         describe_templates_json,
@@ -979,6 +990,56 @@ def _cmd_templates(config: AppConfig, args: argparse.Namespace) -> int:
 
     base_dir = state_base_dir(Path(str(args.config)))
     action = str(args.action)
+
+    if action == "import-pack":
+        source = str(args.id or "").strip()
+        if not source:
+            print("用法：crawler templates import-pack <站点包.zip>", file=sys.stderr)
+            return 2
+        try:
+            summary = import_site_pack(
+                Path(str(args.config)),
+                source,
+                key=str(args.key or ""),
+                keep_existing=bool(getattr(args, "keep_existing", False)),
+                base_dir=base_dir,
+            )
+        except SitePackError as exc:
+            print(f"导入失败：{exc}", file=sys.stderr)
+            return 1
+        if summary["skipped"]:
+            print(f"站点 {summary['key']} 已存在，未覆盖。")
+            return 0
+        print(
+            f"站点包已导入：{summary['key']}（样本 {summary['files']} 个，"
+            f"目录 {summary['fixtures']}）"
+        )
+        print(f"离线抓取：crawler run {summary['key']}")
+        return 0
+
+    if action == "export-pack":
+        site_key = str(args.id or "").strip()
+        if not site_key:
+            print(
+                "用法：crawler templates export-pack <站点key> <输出.zip> [--fixtures 目录]",
+                file=sys.stderr,
+            )
+            return 2
+        target = Path(str(args.path or f"{site_key}.zip"))
+        try:
+            path = export_site_pack(
+                Path(str(args.config)),
+                site_key,
+                target,
+                fixtures=str(args.fixtures or "") or None,
+                name=str(args.name or ""),
+            )
+        except SitePackError as exc:
+            print(f"导出失败：{exc}", file=sys.stderr)
+            return 1
+        print(f"站点包已导出：{path}")
+        print("同学导入：crawler templates import-pack <这个 zip>")
+        return 0
 
     if action == "import":
         source = str(args.id or "").strip()

@@ -28,6 +28,7 @@ from requests.adapters import HTTPAdapter
 
 from .config import DEFAULT_USER_AGENTS, HEADER_PRESETS, SiteConfig
 from .http_cache import HttpCache, cache_path_for
+from .site_pack import MAX_FILE_BYTES, SitePackError, locate_fixture, resolve_fixtures_spec
 from .cdp import BrowserError, BrowserTimeout, CDPBrowser
 from .login import (
     cookie_dict_from_data,
@@ -61,6 +62,17 @@ class Response:
     status: int
     text: str
     encoding: Optional[str] = None
+
+
+def _fixture_content_type(path: Path) -> str:
+    suffix = path.suffix.lower()
+    if suffix == ".json":
+        return "application/json; charset=utf-8"
+    if suffix in {".html", ".htm"}:
+        return "text/html; charset=utf-8"
+    if suffix == ".xml":
+        return "application/xml; charset=utf-8"
+    return "text/plain; charset=utf-8"
 
 
 class Fetcher:
@@ -220,6 +232,9 @@ class Fetcher:
 
         # 浏览器对象只有 render=True 时才会被创建
         self._browser: Optional[CDPBrowser] = None
+        # 站点包：样本目录非空时，页面直接读本地文件，不发网络请求
+        self._fixture_root = resolve_fixtures_spec(site.fixtures or "")
+        self._fixture_noted = False
 
     # ------------------------------------------------------------------
     # 对外接口
@@ -248,6 +263,19 @@ class Fetcher:
         超过 ``max_size`` 抛 FetchError。写入用 ``target.part`` 中转，
         中途失败留下的 part 下次可以按 Range 续传。
         """
+        fixture = self._read_fixture(url)
+        if fixture is not None:
+            data, content_type = fixture
+            if max_size and len(data) > max_size:
+                raise FetchError(f"文件超过 {max_size // 1024} KB 上限：{url}")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+            return {
+                "size": len(data),
+                "content_type": content_type,
+                "disposition": "",
+                "resumed": False,
+            }
         if self.respect_robots and not self._allowed(url):
             raise FetchError(f"robots.txt 不允许下载：{url}")
         self._throttle(url)
@@ -313,6 +341,12 @@ class Fetcher:
         走与抓取相同的 UA / 代理 / 登录态与限速；超过 ``max_size`` 直接抛错，
         避免误下几百 MB 的视频。
         """
+        fixture = self._read_fixture(url)
+        if fixture is not None:
+            data, content_type = fixture
+            if max_size and len(data) > max_size:
+                raise FetchError(f"文件超过 {max_size // 1024} KB 上限：{url}")
+            return data, content_type, ""
         if self.respect_robots and not self._allowed(url):
             raise FetchError(f"robots.txt 不允许下载：{url}")
         self._throttle(url)
@@ -348,6 +382,43 @@ class Fetcher:
         except requests.exceptions.RequestException as exc:
             raise FetchError(f"下载失败 {url}：{exc}") from exc
 
+    def _read_fixture(self, url: str) -> Optional[Tuple[bytes, str]]:
+        """配置了样本目录时读本地文件。未配置返回 None；缺文件抛 FetchError，不访问网络。"""
+        root = self._fixture_root
+        if not root:
+            return None
+        directory = Path(root)
+        if not directory.is_dir():
+            raise FetchError(f"离线样本目录不存在：{directory}")
+        try:
+            path = locate_fixture(directory, url)
+            data = path.read_bytes()
+        except SitePackError as exc:
+            raise FetchError(str(exc)) from exc
+        except OSError as exc:
+            raise FetchError(f"读取离线样本失败：{exc}") from exc
+        if len(data) > MAX_FILE_BYTES:
+            raise FetchError(
+                f"离线样本超过 {MAX_FILE_BYTES // (1024 * 1024)} MB：{path.name}"
+            )
+        if not self._fixture_noted:
+            self.logger.info("离线样本：%s（不访问网络）", directory)
+            self._fixture_noted = True
+        return data, _fixture_content_type(path)
+
+    def _response_from_fixture(self, url: str) -> Optional[Response]:
+        fixture = self._read_fixture(url)
+        if fixture is None:
+            return None
+        data, _content_type = fixture
+        encoding = self.site.encoding or "utf-8"
+        codec = "utf-8-sig" if encoding.lower().replace("_", "-") in {"utf-8", "utf8"} else encoding
+        try:
+            text = data.decode(codec)
+        except UnicodeDecodeError as exc:
+            raise FetchError(f"离线样本无法按 {encoding} 解码：{url}（{exc}）") from exc
+        return Response(url=url, status=200, text=text, encoding=encoding)
+
     def request(
         self,
         url: str,
@@ -367,6 +438,9 @@ class Fetcher:
         verb = str(method or "GET").strip().upper()
         if verb not in ("GET", "POST"):
             raise FetchError(f"不支持的请求方法：{verb}（只支持 GET / POST）")
+        served = self._response_from_fixture(url)
+        if served is not None:
+            return served
         if self.site.render:
             if verb != "GET":
                 raise FetchError("POST 请求不能与 render: true 同时使用")

@@ -2,7 +2,7 @@
 
 [![Version](https://img.shields.io/badge/version-1.38.5-D9F24B)](https://github.com/StarY1921/WebCrawler-homework)
 [![Python](https://img.shields.io/badge/python-3.9%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![Tests](https://img.shields.io/badge/tests-719-brightgreen)](tests)
+[![Tests](https://img.shields.io/badge/tests-731-brightgreen)](tests)
 [![Platform](https://img.shields.io/badge/platform-Windows-0078D4?logo=windows)](https://www.microsoft.com/windows)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -32,8 +32,9 @@
 - 抗封禁加固：`header_preset`（chrome / api / mobile 请求头）、`strict_delay`（同域名全局排队，并发不叠加速率）、`max_consecutive_errors`（连续失败熔断，避免空转）
 - 任务巡检：定时任务类型新增「任务巡检」，每天检查运行历史与系统计划任务，异常时发 Webhook；`tasks --create-task --webhook ...` 一条命令注册
 - 实验功能（1.38.0）：字段选择器支持 `jsonld:` / `meta:` / `microdata:` 结构化数据；站点可配 `sitemap` 把它列出的每个网址当一页抓；`extract` 给每条数据补 `_text`（正文）与 `_markdown` 两列，适合喂大模型。命令行临时试：`--sitemap URL`、`--extract`
-- CI：GitHub Actions 在 Windows 上跑 ruff + import-linter + 719 个测试 + 模板校验；打 `v*` tag 自动打包 exe 并发 Release；Actions 页可手动「Run workflow」，同一分支的新推送会自动取消上一轮
+- CI：GitHub Actions 在 Windows 上跑 ruff + import-linter + 731 个测试 + 模板校验；打 `v*` tag 自动打包 exe 并发 Release；Actions 页可手动「Run workflow」，同一分支的新推送会自动取消上一轮
 - 站点模板市场：内置 8 个可直接运行的模板（练习站 / 搜索 / 视频 / 新闻），界面「站点库 → 模板市场」一键添加，也能把现有站点导出成模板或从文件 / URL 导入
+- 离线站点包：把站点配置、HTML / JSON 样本和一段说明打成一个 zip。同学导入后直接抓取，读的是包里的样本，不访问原网站。仓库自带 `examples/packs/quotes-offline.zip`
 - 登录接管：自动登录遇到验证码 / 短信 / 扫码时，账号窗口点「人工接管」（或 `accounts login <站点> <账号> --takeover`）打开可见浏览器，由本人完成后把这份账号的 Cookie 加密存下来；不识别、不绕过验证码
 - 运行历史与任务健康：每轮写一条 `data/run-history.jsonl`；`tasks` 命令或界面「定时任务 → 任务健康」看上次运行、条数、失败与超期，可核对 Windows 计划任务是否还在；`tasks --webhook` 可在有异常时发告警，适合每日巡检
 - 运行历史窗口：「最近运行 → 全部」看命令行 / 界面 / 计划任务 / API 的每一轮，卡片上另有一行近 7 天轮数、条数与失败汇总
@@ -61,7 +62,7 @@
 - 账号密码自动登录：配置 `login` 选择器后，无验证码的普通表单会自动填表并保存登录态；验证码 / 2FA 一律停下交给人，不破解；需要时可用「人工接管」在可见浏览器里完成后保存
 - 账号文件与登录态都用 Windows DPAPI 加密，密码不回显、不进日志；支持 Cookie 头、storage_state、CSV / JSON 批量导入
 - 界面：保留石墨酸柠 / 冷钢灰配色，卡片改为圆角面板、按钮改为胶囊形，中文用微软雅黑、数字用 Segoe UI，整体更接近网页仪表盘
-- 附带 719 个离线测试，不联网也能验证整条链路
+- 附带 731 个离线测试，不联网也能验证整条链路
 
 ## 文档地图
 
@@ -80,7 +81,8 @@
 ```
 web-crawler/
 ├── config/sites.yaml          # 站点配置（主要改这里）
-├── examples/sites.demo.yaml   # 离线演示配置
+├── examples/sites.demo.yaml   # 离线演示配置（需本机静态服务）
+├── examples/packs/            # 离线站点包：quotes-offline.zip 可直接导入
 ├── assets/                    # 随包发布的素材（fonts/ 是两款 OFL 字体与许可证）
 │   ├── app.ico / app.png      # 石墨 / 酸柠檬放大镜图标（主题图标的回退副本）
 │   ├── mascot.png             # 原创「鲸鱼女仆」吉祥物（可随 MIT 分发）
@@ -99,6 +101,7 @@ web-crawler/
 │   ├── task_intent.py         # 一句话定时任务解析（频率 / 时间 / 告警）
 │   ├── spider.py              # 翻页调度、详情页补字段、错误统计
 │   ├── runner.py              # 一次抓取的编排（命令行与界面共用）
+│   ├── site_pack.py           # 离线站点包：站点配置 + 样本页面 + 说明打成 zip
 │   ├── pipeline.py            # 去重 + CSV/JSONL/SQLite/Excel/MySQL 增量写入
 │   ├── storage.py             # SQLite 存储（跨次去重）
 │   ├── storage_mysql.py       # MySQL 存储（跨次去重）
@@ -320,7 +323,7 @@ python -m crawler --version
 | `config` | 站点配置迁移：`config export <文件>` / `config import <文件> [--keep-existing\|--replace]` |
 | `har` | 从浏览器 HAR 导入：分析 JSON 接口并生成站点配置（`--filter` / `--write` / `--out` / `--pages`） |
 | `probe` | 用系统浏览器打开页面，捕获 XHR JSON 接口并生成站点配置（`--wait` / `--write` / `--filter`） |
-| `templates` | 站点模板市场：`list` / `show <id>` / `add <id> [--key]` / `import <文件\|URL>` / `export <站点> <文件>` |
+| `templates` | 站点模板市场：`list` / `show <id>` / `add <id> [--key]` / `import <文件\|URL>` / `export <站点> <文件>`；离线站点包：`import-pack <zip>` / `export-pack <站点> <zip> [--fixtures 目录]` |
 | `--account NAME` | 指定账号，可重复；第一个是主账号，其余按顺序保底 |
 | `--no-auto-login` | 登录态失效时不使用保存的账号密码自动登录 |
 | `--no-accounts` | 忽略账号库，只用 `--storage-state` / 默认登录态 |
@@ -761,7 +764,18 @@ FROM crawler_items GROUP BY author ORDER BY 2 DESC;
 
 ## 离线演示（不联网）
 
-项目自带两个 HTML 页面和一个本地静态服务，用来验证翻页、详情页、去重、落盘。开两个终端：
+最快的办法是导入仓库里的离线站点包。zip 里有站点配置、样本页面和一段说明，不用自己起静态服务，也不访问原网站。
+
+```powershell
+python -m crawler templates import-pack examples/packs/quotes-offline.zip
+python -m crawler run quotes_offline
+```
+
+界面：站点库 → 模板市场 →「导入站点包…」，选中新站点后点「开始抓取」。样本装到 `data/fixtures/quotes_offline/`，起始地址是 `http://pack.invalid/...`，抓取时直接读这些文件。
+
+预期和下面用本地静态服务跑出来的一样：2 个列表页、4 条名言去掉 1 条重复，写入 3 条；爱因斯坦那条的出生日期是 March 14, 1879。
+
+也可以自己起服务，用 `examples/sites.demo.yaml`。项目自带两个 HTML 页面和一个本地静态服务，用来验证翻页、详情页、去重、落盘。开两个终端：
 
 ```powershell
 # 终端 1：起本地静态文件服务
@@ -1288,6 +1302,26 @@ WebCrawler.exe --cli templates import https://example.com/templates/my_quotes.ya
 用户模板放在 `data/templates/`，同名 id 会覆盖内置模板；界面里「打开模板目录」
 可以管理这些文件。模板只搬站点配置，不含账号 / 登录态 / 抓取结果，也不执行任何脚本。
 
+### 离线站点包
+
+站点包是带样本的模板：一个 zip 里有 `site.yaml`（模板，或只含一个站点的配置）、`fixtures/` 下的 HTML / JSON，以及 `README.md`。导入后站点写进 `sites.yaml`，样本写到 `data/fixtures/<站点>/`，抓取读本地文件，不访问原网站，也不执行包里的脚本。
+
+```powershell
+# 试仓库里的示例包
+python -m crawler templates import-pack examples/packs/quotes-offline.zip
+python -m crawler run quotes_offline
+
+# 把现有站点打成包。样本目录里放该站点会请求到的 HTML / JSON
+python -m crawler templates export-pack demo quotes-offline.zip --fixtures tests/fixtures -c examples/sites.demo.yaml
+
+# 站点已经配置了 fixtures 目录时可以不写 --fixtures
+python -m crawler templates export-pack quotes_offline again.zip
+```
+
+界面在模板市场底部：「导入站点包…」「导出站点包…」。导出时如果站点还没有样本目录，会再问一次文件夹。
+
+导入会把起始地址改成 `http://pack.invalid/<样本相对路径>`，并把间隔、抖动、重试设为 0、关闭 robots，避免离线回放还去访问原站。`pack.invalid` 不会真的发起连接。同名站点默认覆盖；`--keep-existing` 只跳过已有站点，也不替换它的样本。
+
 ## B 站公开接口怎么用
 
 B 站的数据大多在公开 JSON 接口里，不需要浏览器渲染。项目内置 8 个预设，其中 7 个匿名可用，第 8 个是游标翻页示例：
@@ -1510,6 +1544,7 @@ python -m unittest discover -s tests -t . -v
 - `test_har.py`：JSON 结构推断、HAR 解析、请求头过滤、页码模板、站点生成与 CLI 写回
 - `test_advanced.py`：XPath 取值 / 容器 / 翻页、iframe / Shadow JS、附件下载与命名、熔断、请求头预设、编辑器往返
 - `test_templates.py`：模板加载 / 覆盖 / 过滤、添加与导出、导入文件、CLI 与 GUI 流程
+- `test_site_pack.py`：离线站点包导出 → 导入 → 不联网抓取、示例包、JSON 样本、路径越界与模板市场导入
 - `test_patrol_download.py`：附件并发下载与断点续传、任务巡检任务的创建 / 校验 / 命令拼装、CI 与发布工作流 YAML 结构
 - `test_experimental.py`：结构化字段（JSON-LD / meta / 微数据）、正文与 Markdown 提取、sitemap 解析与递归、sitemap 模式抓取、CLI 开关
 - `test_mysql.py`：MySQL upsert（`ON DUPLICATE KEY UPDATE`）与无唯一键回退

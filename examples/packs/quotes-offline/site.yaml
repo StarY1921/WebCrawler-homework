@@ -1,0 +1,41 @@
+id: quotes_offline
+name: 名言离线包
+category: 练习
+description: 用随包的 HTML 样本离线复现列表、翻页、详情和去重，不访问原网站。
+tags:
+- 离线
+- 静态页
+- 翻页
+- 详情页
+requires: []
+site:
+  name: 名言（离线样本）
+  start_urls:
+  - http://pack.invalid/quotes_page1.html
+  list:
+    container: div.quote
+    fields:
+      text: span.text
+      author: small.author
+      tags:
+        selector: div.tags a.tag
+        multiple: true
+      link:
+        selector: a.detail
+        attr: href
+  next:
+    selector: li.next a
+    attr: href
+  max_pages: 5
+  detail:
+    url_from: link
+    fields:
+      born: span.author-born-date
+  unique_by:
+  - text
+  output: data/quotes_offline
+  delay: 0
+  jitter: 0
+  timeout: 5
+  retries: 0
+  respect_robots: false

@@ -3,6 +3,9 @@
 模板只含站点配置（选择器、翻页、请求方式等），不含账号、登录态和抓取结果；
 添加前会完整校验，坏模板不会写进配置。用户导入的模板存
 ``data/templates``，同名 id 覆盖内置模板。
+
+离线站点包是带样本页面的 zip（站点配置 + HTML/JSON + 说明）。导入后站点和
+样本一起装好，抓取读本地文件，不访问原网站。
 """
 
 from __future__ import annotations
@@ -15,6 +18,8 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog
 from typing import Callable, List, Optional
 
+from ..config import ConfigError, load_config
+from ..site_pack import SitePackError, export_site_pack, import_site_pack
 from ..templates import (
     Template,
     TemplateError,
@@ -231,6 +236,20 @@ class TemplateMarketDialog(tk.Toplevel):
         )
         ghost_button(footer, "关闭", self.destroy).pack(side="right")
 
+        pack_row = tk.Frame(shell, bg=CARD)
+        pack_row.pack(fill="x", pady=(8, 0))
+        ghost_button(pack_row, "导入站点包…", self._import_pack).pack(side="left")
+        ghost_button(pack_row, "导出站点包…", self._export_pack).pack(
+            side="left", padx=(10, 0)
+        )
+        tk.Label(
+            pack_row,
+            text="zip：站点配置 + 样本页面，导入后可离线抓取",
+            font=FONT_SMALL,
+            fg=FAINT,
+            bg=CARD,
+        ).pack(side="left", padx=(12, 0))
+
         self.bind("<Escape>", lambda _e: self.destroy())
         self.protocol("WM_DELETE_WINDOW", self.destroy)
         self._reload()
@@ -348,6 +367,101 @@ class TemplateMarketDialog(tk.Toplevel):
             return
         self._status_var.set(f"模板已导入：{saved}")
         self._reload()
+
+    def _import_pack(self) -> None:
+        path = filedialog.askopenfilename(
+            parent=self,
+            title="导入离线站点包",
+            filetypes=[("站点包", "*.zip"), ("所有文件", "*.*")],
+        )
+        if not path:
+            return
+        try:
+            summary = import_site_pack(
+                self._config_path, path, base_dir=self._base_dir
+            )
+        except (SitePackError, OSError, ValueError) as exc:
+            messagebox.showerror("导入失败", str(exc), parent=self)
+            return
+        if summary["skipped"]:
+            self._status_var.set(f"站点 {summary['key']} 已存在，未覆盖。")
+            return
+        self._status_var.set(
+            f"已导入站点包 {summary['key']}（样本 {summary['files']} 个）。"
+        )
+        self._reload()
+        messagebox.showinfo(
+            "已导入",
+            f"站点 {summary['key']} 已写入，样本在 {summary['fixtures']}。\n\n"
+            "关掉窗口后选中它，点「开始抓取」。这一轮不会访问原网站。",
+            parent=self,
+        )
+        if self._on_added is not None and (summary["added"] or summary["updated"]):
+            self._on_added(str(summary["key"]))
+
+    def _export_pack(self) -> None:
+        try:
+            loaded = load_config(self._config_path)
+        except ConfigError as exc:
+            messagebox.showerror("导出失败", str(exc), parent=self)
+            return
+        keys = sorted(loaded.sites)
+        if not keys:
+            messagebox.showerror("导出失败", "配置里还没有站点。", parent=self)
+            return
+        shown = "、".join(keys[:12])
+        key = simpledialog.askstring(
+            "导出站点包",
+            f"要打包的站点 key（字母 / 数字 / 下划线）：\n{shown}",
+            initialvalue=keys[0],
+            parent=self,
+        )
+        if not key or not str(key).strip():
+            return
+        key = str(key).strip()
+        if key not in loaded.sites:
+            messagebox.showerror("导出失败", f"未找到站点 {key!r}。", parent=self)
+            return
+        dest = filedialog.asksaveasfilename(
+            parent=self,
+            title="导出离线站点包",
+            defaultextension=".zip",
+            filetypes=[("站点包", "*.zip"), ("所有文件", "*.*")],
+            initialfile=f"{key}.zip",
+        )
+        if not dest:
+            return
+        try:
+            saved = self._export_pack_to(key, dest, fixtures=None)
+        except (SitePackError, OSError, ValueError) as exc:
+            messagebox.showerror("导出失败", str(exc), parent=self)
+            return
+        if saved is None:
+            return
+        self._status_var.set(f"站点包已导出：{saved}")
+        messagebox.showinfo(
+            "已导出",
+            f"站点包已写入：\n{saved}\n\n把这个 zip 发给同学，对方导入后即可离线抓取。",
+            parent=self,
+        )
+
+    def _export_pack_to(self, key: str, dest: str, fixtures: str | None) -> str | None:
+        try:
+            path = export_site_pack(
+                self._config_path, key, dest, fixtures=fixtures or None
+            )
+        except SitePackError as exc:
+            if fixtures or "没有可打包的样本" not in str(exc):
+                raise
+            folder = filedialog.askdirectory(
+                parent=self, title="选择 HTML / JSON 样本目录"
+            )
+            if not folder:
+                return None
+            path = export_site_pack(
+                self._config_path, key, dest, fixtures=folder
+            )
+        return str(path)
 
     def _open_user_dir(self) -> None:
         target = user_dir(self._base_dir)

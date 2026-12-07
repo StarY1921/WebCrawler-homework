@@ -27,7 +27,7 @@ robots.txt；只面向公开页面与用户自有登录态。
 | 项目 | 值 |
 |---|---|
 | 版本 | `1.38.5`，三处版本文件必须一致：`crawler/__init__.py`、`version_gui.txt`、`installer.iss` |
-| 测试 | 719 个离线测试（`unittest`，含本地 HTTP 端到端） |
+| 测试 | 731 个离线测试（`unittest`，含本地 HTTP 端到端） |
 | 静态检查 | ruff，`select = ["E4","E7","E9","F"]`，行宽 120 |
 | 成品 | `WebCrawler/` 约 23 MB（含交接文档）；`WebCrawler.exe` 约 21.50 MB；无 `picker_deps` |
 | 体检 | `docs/health-check.md` 当前 42/42 项通过 |
@@ -51,6 +51,7 @@ cli.py / ui  →  runner.py（一次抓取的编排）→  spider.py
 | `crawler/parser.py` | CSS / XPath / 点路径取值、多值、清洗、翻页链接 | 解析规则 |
 | `crawler/autodetect.py` | 从页面结构自动识别容器 / 字段 / 下一页 | 一键抓、编辑器向导 |
 | `crawler/runner.py` | 一次抓取的用例：组装请求、落盘、失败清单、快照；CLI 与界面共用 | 运行参数、关闭顺序、回调 |
+| `crawler/site_pack.py` | 离线站点包：zip 里是站点配置、HTML/JSON 样本和说明；导入后抓取读本地文件 | 分享一个可离线复现的站点 |
 | `crawler/spider.py` | 翻页推进、详情补字段、sitemap 遍历、失败记录、统计 | 调度流程 |
 | `crawler/pipeline.py` | 字段顺序、去重、CSV / JSONL / SQLite / Excel / MySQL 边抓边写 | 输出格式 |
 | `crawler/storage.py` / `storage_mysql.py` | SQLite / MySQL 跨次去重与 upsert | 落盘实现 |
@@ -58,7 +59,7 @@ cli.py / ui  →  runner.py（一次抓取的编排）→  spider.py
 | `crawler/sitemap.py` | sitemap 解析、递归、过滤、`collect_rule` | sitemap 模式 |
 | `crawler/retry.py` | 失败清单补跑（详情页 / 列表页 / sitemap） | 重跑逻辑 |
 | `crawler/scheduler.py` | Windows 计划任务创建 / 删除 / 查询、任务校验 | 定时任务 |
-| `crawler/cli.py` | `run/list/check/retry/login/refresh/cookies/accounts/tasks/api/config/har/probe/templates/check-config` | 命令行 |
+| `crawler/cli.py` | `run/list/check/retry/login/refresh/cookies/accounts/tasks/api/config/har/probe/templates/check-config`；`templates import-pack` / `export-pack` 是离线站点包 | 命令行 |
 | `crawler/ui/app.py` + `ui/panels/` | 窗口装配与各面板（mixin）；只调内核 API | 界面行为 |
 | `crawler/ui/editor.py` / `picker.py` | 站点表单、浏览器点选 | 配置编辑体验 |
 | `launcher_gui.py` | 统一入口：默认 GUI，`--cli` 走命令行，`--smoke` 自检 | 启动逻辑 |
@@ -82,6 +83,9 @@ cli.py / ui  →  runner.py（一次抓取的编排）→  spider.py
   `data/`，不提交。
 - **登录态**：`storage_state` 为 Playwright 格式（cookies / origins.localStorage）；
   账号与登录态用 Windows DPAPI 加密，密码不回显、不进日志。
+- **离线样本**：站点可选 `fixtures`（相对项目目录的样本文件夹）。设置后 `Fetcher`
+  按 URL 路径读本地 HTML / JSON，缺文件即失败，不访问网络。站点包导入时写入
+  `data/fixtures/<key>/`，起始地址使用 `http://pack.invalid/...`。
 
 ## 6. 硬约束（不要破坏）
 
@@ -152,7 +156,7 @@ powershell -ExecutionPolicy Bypass -File .\build_exe.ps1
 
 ## 11. 交接检查清单
 
-- [ ] `tools\check.ps1` 通过（719 测试，含 import-linter）
+- [ ] `tools\check.ps1` 通过（731 测试，含 import-linter）
 - [ ] 三处版本文件一致，README 徽章 / 测试数同步
 - [ ] `WebCrawler.exe --cli --version` 与 `WebCrawler.exe --smoke` 正常
 - [ ] 成品体积无异常增长，目录里无 `picker_deps`

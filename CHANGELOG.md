@@ -13,6 +13,10 @@
 
 ## [未发布]
 
+### 新增
+
+- 离线站点包：一个 zip 里放站点配置、HTML / JSON 样本和一段说明。`templates import-pack` / `export-pack` 与模板市场里的「导入站点包…」「导出站点包…」负责导入和导出。导入后抓取读 `data/fixtures/<站点>/`，不访问原网站。仓库附带 `examples/packs/quotes-offline.zip`，导入后可直接跑通列表、翻页、详情和去重。
+
 ### 修复
 
 - 帮助快捷键在不认识 `<?>` 的 Tk 上改绑到 `question`，避免主窗口还没出现就退出。Windows 上仍使用原来的 `<?>`。
@@ -56,6 +60,7 @@
 
 ### 验证
 
+- 离线站点包：compileall、ruff、import-linter 通过；全量 731 项离线测试通过（新增导出 → 导入 → 不联网抓取、示例包、JSON 样本与模板市场导入）。未在本环境打包 exe。
 - 抓取编排与架构契约：compileall、ruff、import-linter 通过；全量 719 项离线测试通过。未在本环境打包 exe。
 - compileall 与 ruff 通过。预览 26 项与界面相关 165 项离线测试通过。源码 `launcher_gui.py --smoke` 退出码 0。
 - 重拍了 `docs/gui.png`，另存 `.screenshots/ui-penumbra-2026-11-29.png`（未覆盖此前的 `ui-polish-2026-11-29.png`、`ui-workarea-2026-11-29.png` 与 `ui-type-fx-2026-11-29.png`）。

@@ -130,6 +130,8 @@ _SITE_KEYS = set(DEFAULT_SETTINGS) | {
     "name", "start_urls", "output", "unique_by", "list", "next", "detail",
     "source", "aliases", "variables", "cursor", "request", "login",
     "actions", "detail_actions", "download", "sitemap", "extract",
+    # 离线站点包：样本目录。抓取时按 URL 路径读这里的 HTML / JSON，不访问网络。
+    "fixtures",
 }
 
 # start_urls / 请求体里允许出现的占位符：固定的 keyword / page，加上站点自定义变量
@@ -940,6 +942,9 @@ class SiteConfig:
     # 实验功能（1.38.0）：sitemap 页面列表 / 正文与 Markdown 提取
     sitemap: Optional[SitemapRule] = None
     extract: Optional[ExtractRule] = None
+    # 离线站点包安装后的样本目录。内存里会解析成相对配置项目的绝对路径；
+    # 写回 YAML 时用文件里的原始相对路径，不要把这个字段再序列化回去。
+    fixtures: str = ""
 
     @property
     def entry_url(self) -> str:
@@ -1197,6 +1202,8 @@ def _parse_site(key: str, raw: Any, defaults: Dict[str, Any]) -> SiteConfig:
         if source == "json":
             raise ConfigError(f"{where}：extract 只适用于 HTML 源（source: json 不能配）")
 
+    fixtures = _parse_fixtures_path(raw.get("fixtures"), f"{where}.fixtures")
+
     if cursor is not None:
         if any("{page}" in url for url in start_urls) or (
             request is not None and request.has_placeholder("page")
@@ -1273,6 +1280,7 @@ def _parse_site(key: str, raw: Any, defaults: Dict[str, Any]) -> SiteConfig:
         download=download_rule,
         sitemap=sitemap_rule,
         extract=extract_rule,
+        fixtures=fixtures,
     )
 
     # unique_by 引用不存在的字段，通常是拼写错误，直接拦下来
@@ -1301,6 +1309,36 @@ def _parse_site(key: str, raw: Any, defaults: Dict[str, Any]) -> SiteConfig:
         )
 
     return site
+
+
+def _parse_fixtures_path(raw: Any, where: str) -> str:
+    """``fixtures`` 是本地样本目录，不是网址。空字符串表示不启用。"""
+    if raw in (None, ""):
+        return ""
+    if not isinstance(raw, str):
+        raise ConfigError(f"{where}：需要本地目录路径")
+    text = raw.strip()
+    if not text:
+        return ""
+    if text.startswith(("http://", "https://", "file:")):
+        raise ConfigError(f"{where}：要填样本目录，不是网址")
+    parts = [
+        part
+        for part in text.replace("\\", "/").split("/")
+        if part not in ("", ".")
+    ]
+    if any(part == ".." or "\x00" in part for part in parts):
+        raise ConfigError(f"{where}：路径不能包含 ..")
+    return text
+
+
+def _bind_fixtures(spec: str, config_path: Path) -> str:
+    """把相对样本目录绑到配置所在的项目目录上。空配置保持空字符串。"""
+    if not spec:
+        return ""
+    from .site_pack import resolve_fixtures_spec
+
+    return resolve_fixtures_spec(spec, config_path)
 
 
 def load_config(path: str | Path) -> AppConfig:
@@ -1339,8 +1377,9 @@ def load_config(path: str | Path) -> AppConfig:
     if not isinstance(sites_raw, dict) or not sites_raw:
         raise ConfigError("缺少 sites（至少配置一个站点）")
 
-    sites = {
-        str(key): _parse_site(str(key), value, settings)
-        for key, value in sites_raw.items()
-    }
+    sites = {}
+    for key, value in sites_raw.items():
+        site = _parse_site(str(key), value, settings)
+        site.fixtures = _bind_fixtures(site.fixtures, path)
+        sites[str(key)] = site
     return AppConfig(path=path, defaults=settings, sites=sites)

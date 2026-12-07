@@ -1976,6 +1976,22 @@
 - **验证**：`compileall`、ruff、import-linter 通过。全量 719 项离线测试通过。往 `crawler/parser.py` 加一行 `from .ui.theme import BG` 后契约变为 BROKEN，已撤回该行。本环境不是 Windows，没有跑 `build_exe.ps1`。
 - **未决 / 下次入口**：P2 CLI 拆包、P3 界面组合化、P4 注册表。见 `docs/架构优化方案.md`。
 
+### 2026-12-07 · 离线站点包（未升版）
+
+- **目标**：让同学只导入一个 zip 就能离线复现一次抓取，不访问原网站。
+- **做了什么**：
+  - 新增 `crawler/site_pack.py`。zip 里是 `site.yaml`（模板，或只含一个站点的配置）、`fixtures/` 下的 HTML / JSON、`README.md`。导出复用 `site_to_template`，导入复用 `install_template` 与 `save_user_template`。
+  - 站点可选 `fixtures` 目录。`Fetcher` 在发请求前按 URL 路径读这个目录；缺文件直接失败，不回落到网络。起始地址写成 `http://pack.invalid/...`，这个域名不会被连接。
+  - 命令行是 `templates import-pack` / `export-pack`。界面在模板市场底部加了两个按钮，没有新窗口。
+  - 示例包 `examples/packs/quotes-offline.zip` 使用原来的名言 HTML 样本（两页列表 + 三份详情）。
+- **关键决定 / 放弃的方案**：
+  - 不另做一套插件或商店。包就是模板加上样本文件。
+  - 不在导入后起本地 HTTP 服务。相对链接用 `urljoin` 落在 `pack.invalid` 上，再映射回样本文件，翻页和详情都走同一条抓取链路。
+  - 导出时把间隔、抖动、重试改成 0 并关闭 robots，避免离线回放还去访问原站。只改打进 zip 的那份配置。
+  - 不升版本。
+- **验证**：compileall、ruff、import-linter 通过。全量 731 项离线测试通过。示例包导入后在禁止 `Session.get` / `Session.post` 的情况下写入 3 条，爱因斯坦出生日期为 March 14, 1879。本环境不是 Windows，没有打包 exe。
+- **未决 / 下次入口**：样本只覆盖包里有的地址；要翻的下一页如果不在 `fixtures/` 里会失败，而不是改去访问原站。
+
 ### 条目模板
 
 ```
