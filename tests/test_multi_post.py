@@ -58,14 +58,15 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         self._send(b"<html><body>none</body></html>")
 
     def do_POST(self):
+        # Windows can reset the socket when a handler closes with an unread request body.
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length) if length else b""
         if self.path.startswith("/redir302"):
             self._redirect(302)
             return
         if self.path.startswith("/redir307"):
             self._redirect(307)
             return
-        length = int(self.headers.get("Content-Length") or 0)
-        raw = self.rfile.read(length) if length else b""
         try:
             payload = json.loads(raw.decode("utf-8") or "{}")
         except ValueError:
