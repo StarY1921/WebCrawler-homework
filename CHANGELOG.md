@@ -13,6 +13,9 @@
 
 ## [未发布]
 
+- 两版 `CrawlRunner` 合流。CLI `--llm-expand` 与界面「AI 扩展」按原词优先逐个抓取，合并去重、条数上限、进度和结果。页数、间隔、抖动与临时规则仅用于当次运行。
+- 分享标准包排除各层目录里的 `.env` 和 `.env.*`，保留 `.env.example` 与可导入的离线站点示例 ZIP。新的 exe 构建目录带配置模板，本机模型配置可按需单独填写。
+
 ### 新增
 
 - 离线站点包：一个 zip 里放站点配置、HTML / JSON 样本和一段说明。`templates import-pack` / `export-pack` 与模板市场里的「导入站点包…」「导出站点包…」负责导入和导出。导入后抓取读 `data/fixtures/<站点>/`，不访问原网站。仓库附带 `examples/packs/quotes-offline.zip`，导入后可直接跑通列表、翻页、详情和去重。

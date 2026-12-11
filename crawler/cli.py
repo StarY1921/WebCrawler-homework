@@ -23,6 +23,7 @@ import sys
 import threading
 import time
 import unicodedata
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -55,6 +56,10 @@ from .paths import bundled_root, resolve_config
 from .pipeline import Pipeline, with_auto_dedupe
 from .quality import format_quality_line
 from .retry import merge_outputs, retry_all_failures
+from .llm_client import (
+    LlmClient, LlmConfig, LlmConfigError, QueryRewriteRequest, apply_field_override,
+    build_enricher, get_local_server, rewrite_query, stop_local_server,
+)
 from .runner import CrawlRequest, CrawlRunner, RunEvents
 from .selector_check import format_report_text, run_selector_check
 from .snapshot import diff_lines
@@ -155,6 +160,39 @@ def _add_run_source_args(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_llm_args(parser: argparse.ArgumentParser) -> None:
+    """run 的 LLM 增强参数；连接信息仍走 .env / 环境变量。"""
+    group = parser.add_argument_group("LLM 增强（可选，默认关闭）")
+    group.add_argument(
+        "--llm", action="store_true",
+        help="启用站点 YAML 里 llm: 配置的抽取 / 分类 / 打分",
+    )
+    group.add_argument(
+        "--no-llm", action="store_true",
+        help="强制关闭 LLM 增强（优先于 --llm 和 .env）",
+    )
+    group.add_argument(
+        "--llm-profile", choices=("cloud", "local"),
+        help="切换云端 / 本地模型预设（本地默认 Ollama 11434）",
+    )
+    group.add_argument(
+        "--llm-fields", metavar="NAME[:说明],...",
+        help="临时覆盖站点抽取字段，例如 company:公司,salary:薪资",
+    )
+    group.add_argument(
+        "--llm-allow-content", action="store_true",
+        help="允许把网页正文发给模型；不写则看 LLM_ALLOW_CONTENT / 站点 llm.allow_content",
+    )
+    group.add_argument(
+        "--llm-expand", action="store_true",
+        help="用模型把关键词扩展成多个查询，逐个抓取并合并结果与统计",
+    )
+    group.add_argument(
+        "--llm-expand-max", type=int, default=3, metavar="N",
+        help="扩展后最多跑几个查询（含原词，默认 3）",
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="crawler",
@@ -225,6 +263,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_account_args(run)
     _add_run_source_args(run)
+    _add_llm_args(run)
     run.add_argument(
         "--ua-pool", action="append", metavar="UA",
         help="UA 池，可重复；按请求随机切换（与 --user-agent 同时给出时以单个 UA 为准）",
@@ -1785,6 +1824,63 @@ def _record_history(
         logger.debug("写入运行历史失败", exc_info=True)
 
 
+def _expand_queries(
+    config: LlmConfig,
+    site: SiteConfig,
+    keyword: str,
+    max_queries: int,
+    *,
+    skip: bool = False,
+) -> List[str]:
+    """把关键词扩展成多个查询；任何失败都退回只用原词。
+
+    这里不负责停本地模型：服务由调用链末尾统一停，方便随后的增强复用。
+    """
+    base = str(keyword or "").strip()
+    limit = max(1, int(max_queries or 1))
+    if not base or limit == 1 or skip:
+        return [base]
+    if config.profile == "cloud" and not config.api_key:
+        logger.warning("未配置 LLM_API_KEY，搜索词扩展跳过，只跑原词")
+        return [base]
+    client: Optional[LlmClient] = None
+    try:
+        if config.autostart:
+            get_local_server(config).ensure_started()
+        client = LlmClient(config)
+        result = rewrite_query(
+            client,
+            QueryRewriteRequest(
+                query=base,
+                context=f"{site.name}（{site.key}）",
+                max_queries=limit,
+            ),
+        )
+    except Exception as exc:  # noqa: BLE001 - 扩展失败不能阻止抓取
+        logger.warning("搜索词扩展失败，只跑原词：%s", exc)
+        return [base]
+    finally:
+        if client is not None:
+            client.close()
+
+    ordered: List[str] = [base]
+    seen = {base.lower()}
+    for item in (result.queries if result is not None else []):
+        text = " ".join(str(item or "").split())
+        if not text or len(text) > 60:
+            continue
+        lowered = text.lower()
+        if lowered in seen:
+            continue
+        seen.add(lowered)
+        ordered.append(text)
+        if len(ordered) >= limit:
+            break
+    if len(ordered) > 1:
+        logger.info("搜索词扩展：%s", " / ".join(ordered))
+    return ordered
+
+
 def _cmd_run(site: SiteConfig, args: argparse.Namespace) -> int:
     keyword = str(getattr(args, "keyword", "") or "").strip()
     if site.needs_keyword and not keyword:
@@ -1877,33 +1973,93 @@ def _cmd_run(site: SiteConfig, args: argparse.Namespace) -> int:
         if accepted and (count <= 3 or count % 20 == 0):
             logger.info("第 %d 条：%s", count, _preview(item))
 
-    result = CrawlRunner(
-        CrawlRequest(
-            site=site,
-            output=output,
-            formats=formats,
-            limit=args.limit,
-            keyword=keyword,
-            variables=variables,
-            concurrency=concurrency,
-            use_cache=not args.no_cache,
-            dry_run=bool(args.dry_run),
-            respect_robots=False if args.no_robots else None,
-            user_agent=args.user_agent,
-            user_agents=args.ua_pool,
-            proxies=args.proxy_pool,
-            mysql=mysql_options,
-            download_base_dir=state_base_dir(Path(str(args.config))),
-            max_pages=args.max_pages,
-            delay=args.delay,
-            jitter=args.jitter,
-            sitemap=sitemap_rule,
-            extract=extract_rule,
-            prepare_storage_state=lambda: _prepare_run_state(site, args, logger),
-        ),
-        logger=logger,
-        events=RunEvents(on_item=on_item),
-    ).run()
+    base_dir = state_base_dir(Path(str(args.config)))
+    if getattr(args, "llm_fields", ""):
+        try:
+            site = replace(site)
+            apply_field_override(site, args.llm_fields)
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+    llm_overrides: Dict[str, str] = {}
+    if getattr(args, "no_llm", False):
+        llm_overrides["LLM_ENABLED"] = "0"
+    elif getattr(args, "llm", False) or getattr(args, "llm_expand", False):
+        llm_overrides["LLM_ENABLED"] = "1"
+    if getattr(args, "llm_profile", None):
+        llm_overrides["LLM_PROFILE"] = str(args.llm_profile)
+    if getattr(args, "llm_allow_content", False):
+        llm_overrides["LLM_ALLOW_CONTENT"] = "1"
+    try:
+        llm_config = LlmConfig.from_env(overrides=llm_overrides, base_dir=base_dir)
+    except LlmConfigError as exc:
+        logger.warning("LLM 配置不可用，本次只用规则：%s", exc)
+        llm_config = LlmConfig()
+
+    # 搜索词扩展先于增强器：扩展失败只跑原词，不影响后面的抓取与落盘
+    queries = [keyword]
+    if getattr(args, "llm_expand", False):
+        if getattr(args, "no_llm", False):
+            logger.warning("--no-llm 优先，本次忽略 --llm-expand，只跑原词")
+        elif site.fixtures:
+            logger.warning("离线样本不调用模型，本次只跑原词")
+        elif not keyword:
+            logger.warning("--llm-expand 需要 --keyword，本次忽略")
+        elif not site.needs_keyword:
+            logger.warning("站点 %s 的 start_urls 没有 {keyword}，--llm-expand 不会生效", site.key)
+        else:
+            queries = _expand_queries(
+                llm_config,
+                site,
+                keyword,
+                int(getattr(args, "llm_expand_max", 3) or 3),
+                skip=not llm_config.enabled,
+            )
+
+    try:
+        enricher = build_enricher(site, llm_config, keyword=keyword, logger_=logger)
+    except Exception as exc:  # noqa: BLE001 - LLM 初始化失败不能阻止抓取
+        logger.warning("LLM 初始化失败，本次只用规则：%s", exc)
+        enricher = None
+    if getattr(args, "llm", False) and enricher is None:
+        logger.info(
+            "LLM 已请求启用，但站点没有可执行的 llm 配置，或未允许发送网页内容"
+        )
+
+    try:
+        result = CrawlRunner(
+            CrawlRequest(
+                site=site,
+                output=output,
+                formats=formats,
+                limit=args.limit,
+                keyword=keyword,
+                queries=queries,
+                variables=variables,
+                concurrency=concurrency,
+                use_cache=not args.no_cache,
+                dry_run=bool(args.dry_run),
+                respect_robots=False if args.no_robots else None,
+                user_agent=args.user_agent,
+                user_agents=args.ua_pool,
+                proxies=args.proxy_pool,
+                mysql=mysql_options,
+                download_base_dir=base_dir,
+                max_pages=args.max_pages,
+                delay=args.delay,
+                jitter=args.jitter,
+                sitemap=sitemap_rule,
+                extract=extract_rule,
+                prepare_storage_state=lambda: _prepare_run_state(site, args, logger),
+            ),
+            logger=logger,
+            events=RunEvents(on_item=on_item),
+            enricher=enricher,
+        ).run()
+    finally:
+        if enricher is not None:
+            enricher.close()
+        stop_local_server()
     stats = result.stats
     pipeline = result.pipeline
     cache_hits = result.cache_hits
@@ -1915,6 +2071,8 @@ def _cmd_run(site: SiteConfig, args: argparse.Namespace) -> int:
         site, stats, pipeline, args,
         cache_hits=cache_hits, risk=risk, pending_failures=pending_failures,
         change=change,
+        llm_line=enricher.summary_line() if enricher is not None else "",
+        query_count=len(result.queries),
     )
     if args.webhook and should_alert(args.alert_on, stats):
         outputs = [str(path) for path in pipeline.paths] if pipeline else []
@@ -2063,10 +2221,16 @@ def _print_summary(
     risk: Optional[dict] = None,
     pending_failures: int = 0,
     change: Optional[Any] = None,
+    llm_line: str = "",
+    query_count: int = 1,
 ) -> None:
     print()
     print("=" * 68)
     print(f"站点         : {site.describe()}")
+    if query_count > 1:
+        print(f"搜索查询     : {query_count} 个")
+    if llm_line:
+        print(llm_line)
     print(f"列表页       : {stats.pages}")
     print(f"写入条目     : {stats.items}" + ("（dry-run，未写文件）" if args.dry_run else ""))
     print(f"重复跳过     : {stats.duplicates}")

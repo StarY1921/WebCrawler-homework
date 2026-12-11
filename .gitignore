@@ -31,3 +31,8 @@ docs/*.docx
 
 # 存档包内的说明：由 tools/make_archive.py 打包时生成，不提交
 ARCHIVE-README.md
+
+# 本机 AI 配置
+.env
+.env.*
+!.env.example

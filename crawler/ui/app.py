@@ -46,6 +46,7 @@ from ..offline_demo import (
 from ..paths import app_base_dir, bundled_root, resolve_config
 from ..account_flow import resolve_account_names
 from ..accounts import state_path
+from ..llm_client import stop_local_server
 from ..login import login_site, login_state_path, state_cookies, state_summary
 from ..pipeline import with_auto_dedupe
 from .batch import BatchQueueDialog
@@ -3343,6 +3344,7 @@ class CrawlerApp(
                 return
             self.stop_event.set()
         self._save_settings()
+        stop_local_server()
         self.root.destroy()
 
 

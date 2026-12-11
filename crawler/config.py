@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import re
 from dataclasses import dataclass, field
@@ -129,7 +130,7 @@ _FIELD_KEYS = {
 _SITE_KEYS = set(DEFAULT_SETTINGS) | {
     "name", "start_urls", "output", "unique_by", "list", "next", "detail",
     "source", "aliases", "variables", "cursor", "request", "login",
-    "actions", "detail_actions", "download", "sitemap", "extract",
+    "actions", "detail_actions", "download", "sitemap", "extract", "llm",
     # 离线站点包：样本目录。抓取时按 URL 路径读这里的 HTML / JSON，不访问网络。
     "fixtures",
 }
@@ -893,6 +894,252 @@ class LoginRule:
 
 
 # ---------------------------------------------------------------------------
+# LLM 增强规则（可选）
+# ---------------------------------------------------------------------------
+
+LLM_FIELD_TYPES = ("string", "number", "integer", "boolean", "array")
+_LLM_KEYS = {"enabled", "allow_content", "extract", "classify", "score"}
+_LLM_EXTRACT_KEYS = {"fields", "normalize"}
+_LLM_CLASSIFY_KEYS = {"field", "labels", "target"}
+_LLM_SCORE_KEYS = {"field", "query", "threshold", "drop_below"}
+
+
+@dataclass
+class LlmFieldSpec:
+    """一个待抽取字段；``name`` 会直接成为输出列名。"""
+
+    name: str
+    description: str = ""
+    type: str = "string"
+
+
+@dataclass
+class LlmExtractRule:
+    fields: List[LlmFieldSpec] = field(default_factory=list)
+    normalize: bool = True
+
+
+@dataclass
+class LlmClassifyRule:
+    field: str = "llm_category"
+    labels: List[str] = dataclasses.field(default_factory=list)
+    target: str = ""
+
+
+@dataclass
+class LlmScoreRule:
+    field: str = "llm_score"
+    query: str = ""
+    threshold: float = 0.5
+    drop_below: bool = False
+
+
+@dataclass
+class LlmSiteRule:
+    """站点级 LLM 配置；连接信息仍走 .env，这里只描述"要做什么"。"""
+
+    enabled: bool = True
+    allow_content: bool = False
+    extract: Optional[LlmExtractRule] = None
+    classify: Optional[LlmClassifyRule] = None
+    score: Optional[LlmScoreRule] = None
+
+    @property
+    def output_fields(self) -> List[str]:
+        names: List[str] = []
+        if self.extract is not None:
+            for spec in self.extract.fields:
+                if spec.name not in names:
+                    names.append(spec.name)
+        if self.classify is not None and self.classify.field not in names:
+            names.append(self.classify.field)
+        if self.score is not None and self.score.field not in names:
+            names.append(self.score.field)
+        return names
+
+
+def _check_field_name(name: str, where: str) -> str:
+    text = str(name or "").strip()
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", text):
+        raise ConfigError(f"{where}：字段名 {name!r} 不合法，只能字母 / 数字 / 下划线")
+    if text in {"_text", "_markdown", "_llm_text", "_llm_drop"}:
+        raise ConfigError(f"{where}：{text!r} 是内部字段，不能用作 LLM 输出字段")
+    return text
+
+
+def _parse_llm_fields(raw: Any, where: str) -> List[LlmFieldSpec]:
+    specs: List[LlmFieldSpec] = []
+    seen: set[str] = set()
+
+    def add(name: Any, description: Any = "", type_: Any = "string") -> None:
+        field_name = _check_field_name(name, where)
+        if field_name in seen:
+            raise ConfigError(f"{where}：字段 {field_name!r} 重复")
+        seen.add(field_name)
+        field_type = str(type_ or "string").strip().lower()
+        if field_type not in LLM_FIELD_TYPES:
+            raise ConfigError(
+                f"{where}：字段 {field_name!r} 的 type 需要 "
+                f"{' / '.join(LLM_FIELD_TYPES)}，当前是 {type_!r}"
+            )
+        specs.append(
+            LlmFieldSpec(
+                name=field_name,
+                description=str(description or field_name).strip(),
+                type=field_type,
+            )
+        )
+
+    if isinstance(raw, dict):
+        for name, value in raw.items():
+            if isinstance(value, dict):
+                unknown = set(value) - {"description", "type"}
+                if unknown:
+                    raise ConfigError(
+                        f"{where}[{name}]：不支持的配置项 {sorted(unknown)}"
+                    )
+                add(
+                    name,
+                    value.get("description", name),
+                    value.get("type", "string"),
+                )
+            else:
+                add(name, value if value is not None else name)
+    elif isinstance(raw, list):
+        for index, item in enumerate(raw):
+            if isinstance(item, str):
+                add(item)
+            elif isinstance(item, dict):
+                unknown = set(item) - {"name", "description", "type"}
+                if unknown:
+                    raise ConfigError(
+                        f"{where}[{index}]：不支持的配置项 {sorted(unknown)}"
+                    )
+                add(
+                    item.get("name"),
+                    item.get("description", item.get("name")),
+                    item.get("type", "string"),
+                )
+            else:
+                raise ConfigError(f"{where}[{index}]：应为字段名或映射")
+    else:
+        raise ConfigError(f"{where}：fields 应为映射或列表")
+    if not specs:
+        raise ConfigError(f"{where}：至少配置一个字段")
+    return specs
+
+
+def _parse_llm(raw: Any, where: str) -> LlmSiteRule:
+    if raw is True:
+        raw = {}
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{where}：应为映射（enabled / extract / classify / score）")
+    unknown = set(raw) - _LLM_KEYS
+    if unknown:
+        raise ConfigError(f"{where}：不支持的配置项 {sorted(unknown)}")
+
+    extract_rule = None
+    if raw.get("extract") is not None:
+        extract_raw = raw["extract"]
+        if not isinstance(extract_raw, dict):
+            raise ConfigError(f"{where}.extract：应为映射（fields / normalize）")
+        unknown = set(extract_raw) - _LLM_EXTRACT_KEYS
+        if unknown:
+            raise ConfigError(f"{where}.extract：不支持的配置项 {sorted(unknown)}")
+        extract_rule = LlmExtractRule(
+            fields=_parse_llm_fields(extract_raw.get("fields"), f"{where}.extract.fields"),
+            normalize=_as_bool(
+                extract_raw.get("normalize", True), f"{where}.extract.normalize"
+            ),
+        )
+
+    classify_rule = None
+    if raw.get("classify") is not None:
+        classify_raw = raw["classify"]
+        if not isinstance(classify_raw, dict):
+            raise ConfigError(f"{where}.classify：应为映射（field / labels / target）")
+        unknown = set(classify_raw) - _LLM_CLASSIFY_KEYS
+        if unknown:
+            raise ConfigError(f"{where}.classify：不支持的配置项 {sorted(unknown)}")
+        labels_raw = classify_raw.get("labels")
+        if not isinstance(labels_raw, list) or not labels_raw:
+            raise ConfigError(f"{where}.classify.labels：应为非空字符串列表")
+        labels: List[str] = []
+        for item in labels_raw:
+            text = str(item or "").strip()
+            if text and text not in labels:
+                labels.append(text)
+        if not labels:
+            raise ConfigError(f"{where}.classify.labels：至少一个非空标签")
+        target = str(classify_raw.get("target", "") or "").strip()
+        if target and target not in labels:
+            raise ConfigError(
+                f"{where}.classify.target={target!r} 不在 labels 里：{labels}"
+            )
+        classify_rule = LlmClassifyRule(
+            field=_check_field_name(
+                classify_raw.get("field", "llm_category"), f"{where}.classify.field"
+            ),
+            labels=labels,
+            target=target,
+        )
+
+    score_rule = None
+    if raw.get("score") is not None:
+        score_raw = raw["score"]
+        if not isinstance(score_raw, dict):
+            raise ConfigError(f"{where}.score：应为映射（field / query / threshold）")
+        unknown = set(score_raw) - _LLM_SCORE_KEYS
+        if unknown:
+            raise ConfigError(f"{where}.score：不支持的配置项 {sorted(unknown)}")
+        threshold_raw = score_raw.get("threshold", 0.5)
+        try:
+            threshold = float(threshold_raw)
+        except (TypeError, ValueError):
+            raise ConfigError(f"{where}.score.threshold：需要 0–1 的数字") from None
+        if not 0.0 <= threshold <= 1.0:
+            raise ConfigError(f"{where}.score.threshold：需要在 0–1 之间")
+        score_rule = LlmScoreRule(
+            field=_check_field_name(
+                score_raw.get("field", "llm_score"), f"{where}.score.field"
+            ),
+            query=str(score_raw.get("query", "") or "").strip(),
+            threshold=threshold,
+            drop_below=_as_bool(
+                score_raw.get("drop_below", False), f"{where}.score.drop_below"
+            ),
+        )
+
+    if extract_rule is None and classify_rule is None and score_rule is None:
+        enabled = _as_bool(raw.get("enabled", True), f"{where}.enabled")
+        if enabled:
+            raise ConfigError(f"{where}：至少配置 extract / classify / score 之一")
+
+    # 三个能力写出的列不能重名，否则后写的会覆盖先写的
+    output_names: List[str] = []
+    if extract_rule is not None:
+        output_names.extend(spec.name for spec in extract_rule.fields)
+    for label, rule in (("classify", classify_rule), ("score", score_rule)):
+        if rule is None:
+            continue
+        if rule.field in output_names:
+            raise ConfigError(
+                f"{where}.{label}.field={rule.field!r} 与前面的输出字段重名"
+            )
+        output_names.append(rule.field)
+
+    return LlmSiteRule(
+        enabled=_as_bool(raw.get("enabled", True), f"{where}.enabled"),
+        allow_content=_as_bool(
+            raw.get("allow_content", False), f"{where}.allow_content"
+        ),
+        extract=extract_rule,
+        classify=classify_rule,
+        score=score_rule,
+    )
+
+
+# ---------------------------------------------------------------------------
 # 站点配置
 # ---------------------------------------------------------------------------
 
@@ -942,6 +1189,8 @@ class SiteConfig:
     # 实验功能（1.38.0）：sitemap 页面列表 / 正文与 Markdown 提取
     sitemap: Optional[SitemapRule] = None
     extract: Optional[ExtractRule] = None
+    # LLM 增强（可选）：抽取字段 / 分类 / 相关性打分
+    llm: Optional[LlmSiteRule] = None
     # 离线站点包安装后的样本目录。内存里会解析成相对配置项目的绝对路径；
     # 写回 YAML 时用文件里的原始相对路径，不要把这个字段再序列化回去。
     fixtures: str = ""
@@ -957,6 +1206,11 @@ class SiteConfig:
     def page_limit(self) -> int:
         """当前抓取模式的配置页数上限。"""
         return self.sitemap.max_urls if self.sitemap is not None else self.max_pages
+
+    @property
+    def llm_output_fields(self) -> List[str]:
+        """LLM 会写入的列名；这些列不能出现在 unique_by 里。"""
+        return self.llm.output_fields if self.llm is not None else []
 
     @property
     def field_names(self) -> List[str]:
@@ -975,6 +1229,9 @@ class SiteConfig:
                 names.append("_text")
             if self.extract.markdown:
                 names.append("_markdown")
+        for name in self.llm_output_fields:
+            if name not in names:
+                names.append(name)
         return names
 
     @property
@@ -1202,6 +1459,9 @@ def _parse_site(key: str, raw: Any, defaults: Dict[str, Any]) -> SiteConfig:
         if source == "json":
             raise ConfigError(f"{where}：extract 只适用于 HTML 源（source: json 不能配）")
 
+    llm_rule = None
+    if raw.get("llm") is not None:
+        llm_rule = _parse_llm(raw["llm"], f"{where}.llm")
     fixtures = _parse_fixtures_path(raw.get("fixtures"), f"{where}.fixtures")
 
     if cursor is not None:
@@ -1280,6 +1540,7 @@ def _parse_site(key: str, raw: Any, defaults: Dict[str, Any]) -> SiteConfig:
         download=download_rule,
         sitemap=sitemap_rule,
         extract=extract_rule,
+        llm=llm_rule,
         fixtures=fixtures,
     )
 
@@ -1289,6 +1550,14 @@ def _parse_site(key: str, raw: Any, defaults: Dict[str, Any]) -> SiteConfig:
     if missing:
         raise ConfigError(
             f"{where}.unique_by：字段 {missing} 不存在，可用字段：{sorted(known)}"
+        )
+
+    # LLM 字段是在抓取过程中才填的；放进 unique_by 会让去重永远拿到空值
+    llm_conflict = [name for name in unique_by if name in set(site.llm_output_fields)]
+    if llm_conflict:
+        raise ConfigError(
+            f"{where}.unique_by：LLM 输出字段 {llm_conflict} 不能用于去重；"
+            f"请改用列表 / 详情页里本来就有的字段"
         )
 
     # max_pages > 1 但既没 next、也没 {page} / cursor，永远翻不了页

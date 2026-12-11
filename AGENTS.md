@@ -27,7 +27,7 @@ robots.txt；只面向公开页面与用户自有登录态。
 | 项目 | 值 |
 |---|---|
 | 版本 | `1.38.5`，三处版本文件必须一致：`crawler/__init__.py`、`version_gui.txt`、`installer.iss` |
-| 测试 | 731 个离线测试（`unittest`，含本地 HTTP 端到端） |
+| 测试 | 819 个离线测试（`unittest`，含本地 HTTP 端到端） |
 | 静态检查 | ruff，`select = ["E4","E7","E9","F"]`，行宽 120 |
 | 成品 | `WebCrawler/` 约 23 MB（含交接文档）；`WebCrawler.exe` 约 21.50 MB；无 `picker_deps` |
 | 体检 | `docs/health-check.md` 当前 42/42 项通过 |
@@ -156,7 +156,7 @@ powershell -ExecutionPolicy Bypass -File .\build_exe.ps1
 
 ## 11. 交接检查清单
 
-- [ ] `tools\check.ps1` 通过（731 测试，含 import-linter）
+- [ ] `tools\check.ps1` 通过（819 测试，含 import-linter）
 - [ ] 三处版本文件一致，README 徽章 / 测试数同步
 - [ ] `WebCrawler.exe --cli --version` 与 `WebCrawler.exe --smoke` 正常
 - [ ] 成品体积无异常增长，目录里无 `picker_deps`

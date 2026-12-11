@@ -66,7 +66,7 @@ if ($depsReady) {
 # settings.json（窗口位置、上次参数）和 data（已抓取的 CSV/JSONL）一起删掉。
 $keep = Join-Path $env:TEMP ("webcrawler_keep_" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Force -Path $keep | Out-Null
-foreach ($item in @("settings.json", "data")) {
+foreach ($item in @("settings.json", "data", ".env")) {
     if (Test-Path (Join-Path $outDir $item)) {
         Copy-Item (Join-Path $outDir $item) $keep -Recurse -Force -ErrorAction Stop
     }
@@ -114,6 +114,7 @@ New-Item -ItemType Directory -Force -Path "$outDir\config", "$outDir\examples", 
 Copy-Item config\* "$outDir\config" -Recurse -Force -ErrorAction Stop
 Copy-Item examples\* "$outDir\examples" -Recurse -Force -ErrorAction Stop
 Copy-Item assets\* "$outDir\assets" -Recurse -Force -ErrorAction Stop
+Copy-Item .env.example "$outDir\" -Force -ErrorAction Stop
 Copy-Item README.md "$outDir\" -Force -ErrorAction Stop
 Copy-Item CHANGELOG.md "$outDir\" -Force -ErrorAction Stop
 Copy-Item AGENTS.md "$outDir\" -Force -ErrorAction Stop
@@ -189,7 +190,7 @@ if ((Test-Path "installer.iss") -and $iscc) {
 
 # 把刚刚备份的设置和已抓数据放回成品目录，重建不影响用户数据
 New-Item -ItemType Directory -Force -Path $outDir -ErrorAction Stop | Out-Null
-foreach ($item in @("settings.json", "data")) {
+foreach ($item in @("settings.json", "data", ".env")) {
     if (Test-Path (Join-Path $keep $item)) {
         Copy-Item (Join-Path $keep $item) $outDir -Recurse -Force -ErrorAction Stop
     }

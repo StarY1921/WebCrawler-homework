@@ -21,6 +21,7 @@ from ...failures import FailureStore, failure_path
 from ...fetcher import Fetcher
 from ...llm import parse_smart_query_llm
 from ...retry import merge_outputs, retry_all_failures
+from ...llm_client import build_enricher
 from ...runner import CrawlRequest, CrawlRunner, RunEvents
 from ...smart_search import available_names, parse_smart_query
 from ...task_intent import parse_task_intent
@@ -29,6 +30,8 @@ from ..common import LLM_MAX_CALLS_PER_SESSION, clip_url as _clip_url
 from ..settings import MAX_SCHEDULED_TASKS, Settings
 from ..task_confirm import TaskConfirmDialog
 from ..theme import ACCENT, ERROR, MUTED, OK, WARN
+
+from ..ai_tools import config_from_settings, create_client, expand_queries
 
 logger = logging.getLogger("crawler")
 
@@ -475,11 +478,13 @@ class CrawlFlowMixin:
             self._append(f"关键词：{keyword}（网址里的 {{keyword}} 已替换）")
         storage_state = self._forced_state or self._login_state_for(site)
         self._forced_state = None
+        expand_var = getattr(self, "expand_var", None)
+        expand = bool(expand_var and expand_var.get() and site.needs_keyword and not site.fixtures)
         self.worker = threading.Thread(
             target=self._crawl_worker,
             args=(
                 site, out_base, formats, limit, overrides, keyword,
-                variables, concurrency, storage_state, max_pages, delay,
+                variables, concurrency, storage_state, max_pages, delay, expand,
             ),
             daemon=True,
         )
@@ -498,8 +503,34 @@ class CrawlFlowMixin:
         storage_state: Optional[str] = None,
         max_pages: int = 1,
         delay: float = 1.0,
+        expand: bool = False,
     ) -> None:
         overrides = overrides or {}
+        settings = getattr(self, "settings", None)
+        queries = [keyword]
+        if expand and keyword and site.needs_keyword and not site.fixtures:
+            client = None
+            try:
+                client = create_client(settings, base_dir=self.base_dir)
+                queries = expand_queries(client, site, keyword, 3)
+            except Exception as exc:  # 扩展不可用时继续用原词抓取
+                logger.warning("关键词扩展失败，只跑原词：%s", exc)
+            finally:
+                if client is not None:
+                    client.close()
+
+        enricher = None
+        try:
+            enricher = build_enricher(
+                site, config_from_settings(settings, base_dir=self.base_dir),
+                keyword=keyword, logger_=logger,
+            )
+        except Exception as exc:  # 模型初始化失败时继续用选择器抓取
+            logger.warning("LLM 初始化失败，本次只用规则：%s", exc)
+
+        def on_query(index: int, total: int, query: str) -> None:
+            if total > 1:
+                self.ui_queue.put(("log", f"查询 {index}/{total}：{query}"))
 
         def on_item(item, accepted: bool, count: int) -> None:
             if accepted:
@@ -542,6 +573,7 @@ class CrawlFlowMixin:
                 formats=formats,
                 limit=limit or None,
                 keyword=keyword,
+                queries=queries,
                 variables=dict(variables or {}),
                 concurrency=concurrency,
                 storage_state=storage_state or self._login_state_for(site),
@@ -558,8 +590,10 @@ class CrawlFlowMixin:
             result = CrawlRunner(
                 request,
                 logger=logger,
+                enricher=enricher,
                 events=RunEvents(
                     on_item=on_item,
+                    on_query=on_query,
                     on_progress=on_progress,
                     on_page_error=on_page_error,
                     should_stop=self.stop_event.is_set,
@@ -606,6 +640,9 @@ class CrawlFlowMixin:
         except Exception as exc:  # noqa: BLE001 - 任何异常都要反馈到界面
             logger.exception("抓取过程出错")
             self.ui_queue.put(("error", str(exc)))
+        finally:
+            if enricher is not None:
+                enricher.close()
 
     # ------------------------------------------------------------------
     # 失败重跑

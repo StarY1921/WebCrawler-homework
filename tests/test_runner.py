@@ -157,6 +157,42 @@ class CrawlRunnerTest(unittest.TestCase):
         lines = Path(str(self.site.output) + ".jsonl").read_text(encoding="utf-8").splitlines()
         self.assertEqual(len(lines), 1)
 
+    def test_expanded_queries_share_dedupe_and_limit(self):
+        self.site.start_urls = [f"{self.base}/quotes_page{{keyword}}.html"]
+        events = mock.Mock(spec=RunEvents)
+        events.should_stop = None
+        events.should_pause = None
+        progress = []
+        events.on_progress.side_effect = lambda stats, *_: progress.append((stats.pages, stats.items))
+        result = CrawlRunner(
+            self._request(keyword="1", queries=["1", "1", "2", "missing"], max_pages=1, limit=3),
+            events=events,
+            logger=self._logger(),
+        ).run()
+        self.assertEqual(result.stats.pages, 3)
+        self.assertEqual(result.stats.items, 3)
+        self.assertGreaterEqual(result.stats.duplicates, 2)
+        self.assertEqual(result.stats.errors, 0)
+        self.assertEqual(result.accepted, 3)
+        self.assertEqual(len(result.snapshot), 3)
+        self.assertEqual(progress, sorted(progress))
+        self.assertEqual(self.site.max_pages, 5)
+
+    def test_stop_between_queries_does_not_save_partial_snapshot(self):
+        self.site.start_urls = [f"{self.base}/quotes_page{{keyword}}.html"]
+        stopped = threading.Event()
+        result = CrawlRunner(
+            self._request(keyword="1", queries=["1", "2"], max_pages=1),
+            events=RunEvents(
+                should_stop=stopped.is_set,
+                on_progress=lambda _stats, phase, _url: stopped.set() if phase == "list" else None,
+            ),
+            logger=self._logger(),
+        ).run()
+        self.assertEqual(result.stats.pages, 1)
+        self.assertIsNone(result.change)
+        self.assertFalse(snapshot_path(self.site.output).exists())
+
     def test_stop_callback_ends_before_the_first_page(self):
         seen = []
         result = CrawlRunner(
@@ -289,8 +325,8 @@ class CrawlRunnerTest(unittest.TestCase):
             {},
             1,
             None,
-            1,
-            0.0,
+            max_pages=1,
+            delay=0.0,
         )
         self.assertEqual(self.site.max_pages, 5)
         self.assertEqual(self.site.delay, 1.25)

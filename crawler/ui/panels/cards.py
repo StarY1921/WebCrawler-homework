@@ -142,9 +142,9 @@ class CardsMixin:
             self._keyword_row, textvariable=self.keyword_var, font=FONT
         )
         self.keyword_entry.pack(side="left", fill="x", expand=True, padx=(8, 8))
-        tk.Label(
-            self._keyword_row, text="替换网址里的 {keyword}", font=FONT_CODE,
-            fg=FAINT, bg=CARD,
+        self.expand_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(
+            self._keyword_row, text="AI 扩展", variable=self.expand_var
         ).pack(side="left")
 
         # 站点变量：如 B 站评论的 oid，按站点动态生成一行一个输入框

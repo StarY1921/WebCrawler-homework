@@ -24,7 +24,8 @@
     .venv/  .tmp/  .ruff_cache/  __pycache__/  *.log   缓存与临时文件
     data/  WebCrawler/data/                            运行数据（结果、历史、API 令牌）
     settings.json                                      含 MySQL 密码 / 代理池 / Webhook
-    *.zip                                              上次打出来的包
+    .env / .env.*                                      本机模型设置、API Key（保留 .env.example）
+    *.zip                                              上次打出来的包（保留内置离线示例）
 
 包内 `ARCHIVE-README.md` 说明「怎么用、有什么、换电脑要重做什么」；
 包外再写一份同样的 `<包名>-说明.md`（不用解压就能看 / 一起发出去）和
@@ -81,6 +82,8 @@ SKIP_FILE_NAMES = {"settings.json", "Thumbs.db", "desktop.ini", ".DS_Store"}
 SKIP_SUFFIXES = {".log", ".zip", ".7z", ".rar", ".tmp", ".pyc", ".pyo", ".part"}
 # 平时不进仓库、也不进构建产物的素材；存档默认带上，保证「原样保存」
 EXTRAS = ("design", ".screenshots")
+SAMPLE_PACK = Path("examples/packs/quotes-offline.zip")
+SAMPLE_PACK_PATHS = {SAMPLE_PACK, Path("WebCrawler") / SAMPLE_PACK}
 
 
 def _read_version(root: Path) -> str:
@@ -142,11 +145,21 @@ def collect_files(root: Path, *, include_git: bool, include_extras: bool,
         rel = path.relative_to(root)
         if any(part in skip_dirs for part in rel.parts):
             continue
+        if rel in SAMPLE_PACK_PATHS:
+            files.append(rel)
+            continue
         if full:
             if path.suffix.lower() in {".zip", ".7z", ".rar", ".pyc", ".pyo"}:
                 continue
-        elif path.name in SKIP_FILE_NAMES or path.suffix.lower() in SKIP_SUFFIXES:
-            continue
+        else:
+            name = path.name.lower()
+            is_local_env = name != ".env.example" and (name == ".env" or name.startswith(".env."))
+            if (
+                path.name in SKIP_FILE_NAMES
+                or path.suffix.lower() in SKIP_SUFFIXES
+                or is_local_env
+            ):
+                continue
         files.append(rel)
     files.sort(key=lambda item: item.as_posix())
     return files
@@ -243,6 +256,7 @@ python -m venv .venv
 | `settings.json`（根目录与 `WebCrawler\\` 里都有） | 含 MySQL 密码、代理池、默认 Webhook、界面偏好 | 首次启动自动生成默认值，需要自己重填 |
 | `__pycache__\\`、`.ruff_cache\\`、`.tmp\\` | 缓存与临时文件 | 无影响 |
 | `*.log` | 调试日志 | 无影响 |
+| `.env` / `.env.*`（保留 `.env.example`） | 本机模型设置与 API Key | 按模板重新配置 |
 | 已生成的 `*.zip` | 避免把上一次的存档套进这一次 | 无影响 |
 
 > `design\\` 与 `.screenshots\\` 平时是「不打包、不进仓库」的，本存档为了完整性带上了；

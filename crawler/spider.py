@@ -65,6 +65,19 @@ class Stats:
     aborted: bool = False     # 是否因为连续失败被熔断
     abort_reason: str = ""
 
+    def merge(self, other: "Stats") -> None:
+        """把另一轮（例如另一个搜索词）的统计加进来，供多查询运行汇总。"""
+        for name in (
+            "pages", "items", "duplicates", "errors", "detail_pages",
+            "skipped_details", "added", "changed", "downloads",
+            "download_errors", "download_bytes", "download_resumed",
+        ):
+            setattr(self, name, getattr(self, name) + getattr(other, name))
+        self.elapsed += other.elapsed
+        if other.aborted:
+            self.aborted = True
+            self.abort_reason = other.abort_reason or self.abort_reason
+
 
 class Spider:
     """按站点配置遍历列表页、可选进入详情页，把每条数据交给 on_item。
@@ -89,10 +102,18 @@ class Spider:
         max_items: Optional[int] = None,
         concurrency: int = 1,
         downloader: Optional[Any] = None,
+        on_rows: Optional[Callable[[List[Dict[str, Any]], str], List[Dict[str, Any]]]] = None,
+        llm_text: bool = False,
     ) -> None:
         self.site = site
         self.fetcher = fetcher
         self.on_item = on_item
+        # 页面级 LLM 钩子：一页的所有列表行先过一遍，再逐条写盘。
+        # 返回 None 表示"没处理"，保持原列表。
+        self.on_rows = on_rows
+        # 站点配了 llm.extract 但没有 extract: 时，顺手抽一份 _llm_text 供 LLM 用；
+        # 用完由钩子 pop 掉，不写进 CSV / JSONL。
+        self.llm_text = bool(llm_text)
         self.keyword = str(keyword or "").strip()
         # 自定义占位符：站点配置给默认值，界面 / --var 给覆盖值（空值不覆盖）
         self.variables: Dict[str, str] = merge_variables(
@@ -140,7 +161,13 @@ class Spider:
         self.on_page_error = on_page_error
         self.stats = Stats()
         self._detail_cache: Dict[str, Dict[str, Any]] = {}
-        # 本轮"看到"的条目：唯一键 → 字段值，用于变更告警与差异页
+        # 本轮"看到"的条目：唯一键 → 字段值，用于变更告警与差异页。
+        # LLM 输出列不参与快照：模型输出即使 temperature=0 也可能轻微波动，
+        # 放进快照会让「内容变化」告警每轮误报。
+        llm_fields = set(site.llm_output_fields)
+        self._snapshot_fields = [
+            name for name in site.field_names if name not in llm_fields
+        ]
         self.snapshot: Dict[str, Dict[str, Any]] = {}
         # 附件下载器：配置了 download 时由调用方传入
         self.downloader = downloader
@@ -310,8 +337,8 @@ class Spider:
     def _remember_snapshot(self, item: Dict[str, Any]) -> None:
         """记录本条字段值；失败不影响抓取。"""
         try:
-            key = item_key(item, self.site.unique_by, self.site.field_names)
-            self.snapshot[key] = item_values(item, self.site.field_names)
+            key = item_key(item, self.site.unique_by, self._snapshot_fields)
+            self.snapshot[key] = item_values(item, self._snapshot_fields)
         except Exception:  # noqa: BLE001 - 快照是附加能力
             self.logger.debug("记录快照失败", exc_info=True)
 
@@ -424,8 +451,14 @@ class Spider:
             else:
                 soup = make_soup(resp.text)
                 rows = extract_items(soup, self.site, resp.url)
-                if self.site.extract is not None and self.site.detail is None:
-                    # 没有详情页时，正文就从当前列表页取（适合「每页一篇」）
+                if self.site.detail is None and (
+                    self.site.extract is not None
+                    or (self.llm_text and len(rows) == 1)
+                ):
+                    # 没有详情页时，正文从当前列表页取：
+                    # * 配了 extract：沿用原行为，适合「每页一篇」；
+                    # * 只为 LLM 抽正文：只在单条页面挂 _llm_text，多条的列表页
+                    #   改用行内字段拼文本，避免每行都拿到整页正文。
                     for row in rows:
                         self._attach_content(row, soup, resp.url)
                 if paged:
@@ -452,6 +485,7 @@ class Spider:
                         containers,
                     )
 
+            rows = self._apply_row_hook(rows, resp.url)
             self._handle_rows(rows, resp.url)
 
             url = next_url
@@ -513,17 +547,36 @@ class Spider:
             rows = extract_items(soup, self.site, resp.url)
             if not rows:
                 self.logger.warning("sitemap 页面未命中条目：%s", resp.url)
-            elif self.site.extract is not None and self.site.detail is None:
+            elif self.site.detail is None and (
+                self.site.extract is not None
+                or (self.llm_text and len(rows) == 1)
+            ):
                 for row in rows:
                     self._attach_content(row, soup, resp.url)
+            rows = self._apply_row_hook(rows, resp.url)
             self._handle_rows(rows, resp.url)
 
         self.logger.info("sitemap 抓取结束：%d 个页面", pages)
 
     def _attach_content(self, item: Dict[str, Any], soup: Any, base_url: str) -> None:
-        """给条目补 ``_text`` / ``_markdown``；提取失败不影响这条数据。"""
+        """给条目补 ``_text`` / ``_markdown``；提取失败不影响这条数据。
+
+        站点没配 ``extract`` 但配了 ``llm.extract`` 时，只抽一份 ``_llm_text``
+        给 LLM 用；钩子用完会删掉，不进入输出文件。
+        """
         rule = self.site.extract
         if rule is None:
+            if not self.llm_text:
+                return
+            try:
+                text, _ = page_content(
+                    soup, base_url=base_url, min_chars=0, markdown=False
+                )
+            except Exception:  # noqa: BLE001 - 正文提取是附加能力
+                self.logger.debug("LLM 正文提取失败", exc_info=True)
+                return
+            if text:
+                item["_llm_text"] = text
             return
         try:
             text, markdown = page_content(
@@ -569,6 +622,19 @@ class Spider:
                 self.stats.download_bytes += path.stat().st_size
             except OSError:
                 pass
+
+    def _apply_row_hook(
+        self, rows: List[Dict[str, Any]], base_url: str
+    ) -> List[Dict[str, Any]]:
+        """页面级增强钩子；返回 None / 非列表时保留原数据。"""
+        if self.on_rows is None or not rows:
+            return rows
+        try:
+            enriched = self.on_rows(rows, base_url)
+        except Exception:  # noqa: BLE001 - 钩子失败不能影响抓取
+            self.logger.debug("页面级钩子失败，保留原数据", exc_info=True)
+            return rows
+        return enriched if isinstance(enriched, list) else rows
 
     def _handle_rows(self, rows: List[Dict[str, Any]], base_url: str) -> None:
         if self.concurrency <= 1:
@@ -712,7 +778,7 @@ class Spider:
         resp = fetch_detail(url) if fetch_detail is not None else self.fetcher.get(url)
         soup = make_soup(resp.text)
         data = extract(soup, self.site.detail.fields, resp.url)
-        if self.site.extract is not None:
+        if self.site.extract is not None or self.llm_text:
             # 正文 / Markdown 从详情页取，和详情字段一起写进这一条
             self._attach_content(data, soup, resp.url)
 

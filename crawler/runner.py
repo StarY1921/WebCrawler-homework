@@ -12,9 +12,10 @@ Fetcher、Downloader 和 Spider。两边只要有一处加了快照、告警或�
 from __future__ import annotations
 
 import logging
+from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence
 
 from .config import ExtractRule, SiteConfig, SitemapRule
 from .download import Downloader
@@ -24,6 +25,9 @@ from .http_cache import cache_path_for
 from .pipeline import Pipeline
 from .snapshot import ChangeReport, compare_and_save
 from .spider import Spider, Stats, StopCrawl
+
+if TYPE_CHECKING:
+    from .llm_client.hooks import ItemEnricher
 
 
 # 准备登录态：返回 (主登录态, 备用登录态)。命令行的账号保底走这个回调，
@@ -40,6 +44,7 @@ class CrawlRequest:
     formats: List[str]
     limit: Optional[int] = None
     keyword: str = ""
+    queries: Optional[Sequence[str]] = None
     variables: Dict[str, str] = field(default_factory=dict)
     concurrency: int = 1
     storage_state: Optional[str] = None
@@ -74,6 +79,7 @@ class RunEvents:
     """
 
     on_item: Optional[Callable[[Dict[str, Any], bool, int], None]] = None
+    on_query: Optional[Callable[[int, int, str], None]] = None
     on_progress: Optional[Callable[[Stats, str, str], None]] = None
     on_page_error: Optional[Callable[..., None]] = None
     should_stop: Optional[Callable[[], bool]] = None
@@ -90,6 +96,8 @@ class RunResult:
     risk: Optional[Dict[str, Any]]
     snapshot: Optional[Dict[str, Dict[str, Any]]]
     output_paths: List[Path]
+    accepted: int = 0
+    queries: List[str] = field(default_factory=list)
     change: Optional[ChangeReport] = None
     pipeline: Optional[Pipeline] = None
 
@@ -122,12 +130,14 @@ class CrawlRunner:
         logger: Optional[logging.Logger] = None,
         events: Optional[RunEvents] = None,
         fetcher_logger: Optional[logging.Logger] = None,
+        enricher: Optional[ItemEnricher] = None,
     ) -> None:
         self.request = request
         self.logger = logger or logging.getLogger("crawler")
         self.events = events or RunEvents()
         # 界面把日志打到名为 crawler 的记录器上；命令行沿用 Fetcher 自己的记录器。
         self.fetcher_logger = fetcher_logger
+        self.enricher = enricher
 
     def run(self) -> RunResult:
         request = self.request
@@ -138,26 +148,18 @@ class CrawlRunner:
 
         pipeline: Optional[Pipeline] = None
         failure_store: Optional[FailureStore] = None
-        if not request.dry_run:
-            pipeline = Pipeline(
-                request.output,
-                request.formats,
-                run_site.field_names,
-                run_site.unique_by,
-                logger=logger,
-                site_key=run_site.key,
-                mysql=request.mysql,
-            )
-            failure_store = FailureStore(
-                failure_path(request.output), site=run_site.key, logger=logger
-            )
-
         accepted = 0
-        spider: Optional[Spider] = None
-        stats: Optional[Stats] = None
-        cache_hits = 0
-        risk: Optional[Dict[str, Any]] = None
-        pending = 0
+        stats = Stats()
+        snapshots: Dict[str, Dict[str, Any]] = {}
+        queries = list(request.queries or [request.keyword])
+        executed_queries: List[str] = []
+        should_stop = events.should_stop or (lambda: False)
+
+        def on_progress(part: Stats, phase: str, url: str) -> None:
+            if events.on_progress is not None:
+                cumulative = replace(stats)
+                cumulative.merge(part)
+                events.on_progress(cumulative, phase, url)
 
         def on_page_error(
             stage: str,
@@ -172,10 +174,12 @@ class CrawlRunner:
 
         def on_item(item: Dict[str, Any]) -> bool:
             nonlocal accepted
-            if events.should_stop is not None and events.should_stop():
+            if should_stop():
                 raise StopCrawl()
             if item_limit is not None and accepted >= item_limit:
                 raise StopCrawl()
+            if self.enricher is not None:
+                item = self.enricher.enrich_item(item)
             ok = True if pipeline is None else pipeline.add(item)
             if ok:
                 accepted += 1
@@ -183,7 +187,18 @@ class CrawlRunner:
                 events.on_item(item, ok, accepted)
             return ok
 
-        try:
+        with ExitStack() as resources:
+            if not request.dry_run:
+                pipeline = Pipeline(
+                    request.output, request.formats, run_site.field_names, run_site.unique_by,
+                    logger=logger, site_key=run_site.key, mysql=request.mysql,
+                )
+                resources.callback(pipeline.close)
+                failure_store = FailureStore(
+                    failure_path(request.output), site=run_site.key, logger=logger
+                )
+                resources.callback(failure_store.close)
+
             if request.prepare_storage_state is not None:
                 state, fallback = request.prepare_storage_state()
             else:
@@ -192,7 +207,7 @@ class CrawlRunner:
             cache_path = request.cache_path
             if cache_path is None and request.use_cache:
                 cache_path = cache_path_for(request.output)
-            with Fetcher(
+            fetcher = resources.enter_context(Fetcher(
                 run_site,
                 respect_robots=request.respect_robots,
                 user_agent=request.user_agent,
@@ -205,7 +220,15 @@ class CrawlRunner:
                 use_cache=request.use_cache,
                 cache_path=cache_path,
                 logger=self.fetcher_logger,
-            ) as fetcher:
+            ))
+            for index, query in enumerate(queries, start=1):
+                if should_stop() or stats.aborted or (item_limit and accepted >= item_limit):
+                    break
+                executed_queries.append(query)
+                if len(queries) > 1:
+                    logger.info("查询 %d/%d：%s", index, len(queries), query)
+                if events.on_query is not None:
+                    events.on_query(index, len(queries), query)
                 downloader = None
                 if run_site.download is not None and not request.dry_run:
                     downloader = Downloader(
@@ -219,39 +242,30 @@ class CrawlRunner:
                     fetcher,
                     on_item,
                     logger,
-                    keyword=request.keyword,
+                    keyword=query,
                     variables=request.variables,
-                    max_items=item_limit,
+                    max_items=item_limit - accepted if item_limit else None,
                     should_skip=pipeline.contains if pipeline is not None else None,
                     on_page_error=on_page_error,
-                    on_progress=events.on_progress,
+                    on_progress=on_progress if events.on_progress is not None else None,
                     should_stop=events.should_stop,
                     should_pause=events.should_pause,
                     concurrency=request.concurrency,
                     downloader=downloader,
+                    on_rows=self.enricher.enrich_page if self.enricher is not None else None,
+                    llm_text=self.enricher is not None and self.enricher.needs_text,
                 )
-                stats = spider.run()
-                cache_hits = fetcher.cache_hits
-                risk = fetcher.risk_summary()
-                if failure_store is not None:
-                    pending = failure_store.count_pending()
-        finally:
-            # 先关失败清单，再关输出。和原来的命令行顺序一致。
-            if failure_store is not None:
-                failure_store.close()
-            if pipeline is not None:
-                pipeline.close()
+                stats.merge(spider.run())
+                snapshots.update(spider.snapshot)
+            cache_hits = fetcher.cache_hits
+            risk = fetcher.risk_summary()
+            pending = failure_store.count_pending() if failure_store is not None else 0
 
         change = None
-        if (
-            spider is not None
-            and stats is not None
-            and stats.errors == 0
-            and spider.snapshot
-        ):
+        if snapshots and not (stats.errors or stats.aborted or should_stop()):
             change = compare_and_save(
                 request.output,
-                spider.snapshot,
+                snapshots,
                 site_key=run_site.key,
                 field_names=run_site.field_names,
                 save=not request.dry_run,
@@ -259,17 +273,15 @@ class CrawlRunner:
             stats.added = change.added
             stats.changed = change.changed
 
-        if stats is None:
-            # Fetcher 在交出 stats 之前失败时，异常已经从 try 里抛出。
-            raise RuntimeError("抓取没有产生统计")
-
         return RunResult(
             stats=stats,
             pending_failures=pending,
             cache_hits=cache_hits,
             risk=risk,
-            snapshot=dict(spider.snapshot) if spider is not None else None,
+            snapshot=snapshots if executed_queries else None,
             output_paths=list(pipeline.paths) if pipeline is not None else [],
+            accepted=accepted,
+            queries=executed_queries,
             change=change,
             pipeline=pipeline,
         )
