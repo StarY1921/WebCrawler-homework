@@ -47,6 +47,7 @@ from ..paths import app_base_dir, bundled_root, resolve_config
 from ..account_flow import resolve_account_names
 from ..accounts import state_path
 from ..llm_client import stop_local_server
+from ..crawl_diagnostics import CrawlDiagnosis
 from ..login import login_site, login_state_path, state_cookies, state_summary
 from ..pipeline import with_auto_dedupe
 from .batch import BatchQueueDialog
@@ -2573,6 +2574,8 @@ class CrawlerApp(
         self._login_event.wait(timeout=600)
 
     def _on_site_selected(self) -> None:
+        if getattr(self, "_diag_selector_check", False):
+            self._hide_diagnostics()
         site = self._current_site()
         if site is None:
             return
@@ -2937,15 +2940,20 @@ class CrawlerApp(
         out_base: Path,
         db_total: Optional[int] = None,
         db_target: Optional[str] = None,
+        diagnosis: Optional[CrawlDiagnosis] = None,
     ) -> None:
         self._set_running(False)
         stopped = self.stop_event.is_set()
         title = "已停止" if stopped else "完成"
+        check_selectors = diagnosis is not None and diagnosis.check_selectors
+        attention = stopped or stats.errors or check_selectors
 
         status = f"{title}：{stats.items} 条"
         if stats.errors:
             status += f" · 失败 {stats.errors}"
-        self._set_status(status, WARN if stopped or stats.errors else OK)
+        if check_selectors:
+            status += " · 检查选择器"
+        self._set_status(status, WARN if attention else OK)
         self.hero_context_var.set(
             f"{title} · {stats.pages} 页 · 重复 {stats.duplicates} · "
             f"失败 {stats.errors} · {stats.elapsed:.1f}s"
@@ -2962,6 +2970,8 @@ class CrawlerApp(
             f"重复跳过 {stats.duplicates}｜详情页 {stats.detail_pages}｜"
             f"失败 {stats.errors}｜用时 {stats.elapsed:.1f}s"
         )
+        if diagnosis is not None:
+            self._append(f"采集诊断：{diagnosis.title} · {diagnosis.detail}")
         if db_target:
             self._append(f"输出：MySQL {db_target}")
         for path in paths:
@@ -3024,6 +3034,8 @@ class CrawlerApp(
         )
         if stats.errors:
             self._show_diagnostics()
+        elif check_selectors:
+            self._show_selector_diagnosis(diagnosis)
         self.activity_var.set(
             ("已停止" if stopped else "已完成")
             + f" · {stats.items} 条 · {stats.elapsed:.1f}s"
@@ -3059,9 +3071,11 @@ class CrawlerApp(
         toast = f"{title} · 写入 {stats.items} 条 · {stats.elapsed:.1f}s"
         if stats.errors:
             toast += f" · 失败 {stats.errors}"
+        if check_selectors:
+            toast = f"{diagnosis.title} · 可检查选择器"
         self._toast(
             toast,
-            WARN if stopped or stats.errors else OK,
+            WARN if attention else OK,
             duration=2600,
         )
 
@@ -3120,6 +3134,8 @@ class CrawlerApp(
         if not self._page_errors:
             self._hide_diagnostics()
             return
+        self._diag_selector_check = False
+        self._diag_open_btn.configure(text="打开失败页")
         first = self._page_errors[0]
         stage = {"list": "列表页", "detail": "详情页", "run": "运行"}.get(
             str(first.get("stage", "")), "页面"
@@ -3141,15 +3157,32 @@ class CrawlerApp(
         bar.place(x=0, y=0, relwidth=1.0, height=64)
         bar.lift()
 
+    def _show_selector_diagnosis(self, diagnosis: CrawlDiagnosis) -> None:
+        bar = getattr(self, "_diag_bar", None)
+        if bar is None:
+            return
+        site = self._current_site()
+        if site is None or site.key != self._retry_ctx.get("site"):
+            return
+        self._diag_selector_check = True
+        self._diag_url = ""
+        self._diag_title_var.set(diagnosis.title)
+        self._diag_detail_var.set(diagnosis.detail)
+        self._diag_open_btn.configure(text="检查选择器", state="normal")
+        self._sync_diag_retry_btn()
+        bar.place(x=0, y=0, relwidth=1.0, height=64)
+        bar.lift()
+
     def _sync_diag_retry_btn(self) -> None:
         """诊断条上的「重跑失败项」按待重跑条数显示与启停。"""
         button = getattr(self, "_diag_retry_btn", None)
         if button is None:
             return
         count = int(getattr(self, "_failure_count", 0) or 0)
+        selector_check = getattr(self, "_diag_selector_check", False)
         button.configure(
             text=f"重跑失败项（{count}）" if count else "重跑失败项",
-            state="normal" if count else "disabled",
+            state="normal" if count and not selector_check else "disabled",
         )
 
     def _hide_diagnostics(self) -> None:
@@ -3160,8 +3193,14 @@ class CrawlerApp(
             except tk.TclError:
                 pass
         self._diag_url = ""
+        self._diag_selector_check = False
 
     def _open_diagnostic_url(self) -> None:
+        if getattr(self, "_diag_selector_check", False):
+            site = self._current_site()
+            if site is not None and site.key == self._retry_ctx.get("site"):
+                self._validate_selectors()
+            return
         if not self._diag_url:
             self._toast("这条失败没有可打开的 URL", WARN)
             return

@@ -635,6 +635,7 @@ class CrawlFlowMixin:
                     out_base,
                     stored_total,
                     mysql_target,
+                    result.diagnosis,
                 )
             )
         except Exception as exc:  # noqa: BLE001 - 任何异常都要反馈到界面

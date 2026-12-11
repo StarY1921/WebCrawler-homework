@@ -60,6 +60,7 @@ from .llm_client import (
     LlmClient, LlmConfig, LlmConfigError, QueryRewriteRequest, apply_field_override,
     build_enricher, get_local_server, rewrite_query, stop_local_server,
 )
+from .crawl_diagnostics import CrawlDiagnosis
 from .runner import CrawlRequest, CrawlRunner, RunEvents
 from .selector_check import format_report_text, run_selector_check
 from .snapshot import diff_lines
@@ -2073,6 +2074,7 @@ def _cmd_run(site: SiteConfig, args: argparse.Namespace) -> int:
         change=change,
         llm_line=enricher.summary_line() if enricher is not None else "",
         query_count=len(result.queries),
+        diagnosis=result.diagnosis,
     )
     if args.webhook and should_alert(args.alert_on, stats):
         outputs = [str(path) for path in pipeline.paths] if pipeline else []
@@ -2223,6 +2225,7 @@ def _print_summary(
     change: Optional[Any] = None,
     llm_line: str = "",
     query_count: int = 1,
+    diagnosis: Optional[CrawlDiagnosis] = None,
 ) -> None:
     print()
     print("=" * 68)
@@ -2239,6 +2242,10 @@ def _print_summary(
     if concurrency > 1:
         print(f"详情并发     : {concurrency}（列表页仍顺序翻页）")
     print(f"失败次数     : {stats.errors}")
+    if diagnosis is not None:
+        print(f"采集诊断     : {diagnosis.title} · {diagnosis.detail}")
+        if diagnosis.check_selectors:
+            print(f"检查规则     : crawler check {site.key}（沿用本轮关键词与变量）")
     print(f"耗时         : {stats.elapsed:.1f}s")
     if stats.skipped_details:
         print(

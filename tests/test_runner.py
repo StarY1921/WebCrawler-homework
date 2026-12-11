@@ -338,7 +338,8 @@ class CrawlRunnerTest(unittest.TestCase):
                 break
         done = [item for item in messages if item[0] == "done"]
         self.assertEqual(len(done), 1)
-        kind, stats, paths, out_base, total, mysql_target = done[0]
+        kind, stats, paths, out_base, total, mysql_target, diagnosis = done[0]
+        self.assertEqual(diagnosis.code, "healthy")
         self.assertEqual(kind, "done")
         self.assertEqual(stats.pages, 1)
         self.assertEqual(stats.items, 2)

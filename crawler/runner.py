@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence
 
 from .config import ExtractRule, SiteConfig, SitemapRule
+from .crawl_diagnostics import CrawlDiagnosis, CrawlDiagnostics
 from .download import Downloader
 from .failures import FailureStore, failure_path
 from .fetcher import Fetcher
@@ -100,6 +101,7 @@ class RunResult:
     queries: List[str] = field(default_factory=list)
     change: Optional[ChangeReport] = None
     pipeline: Optional[Pipeline] = None
+    diagnosis: Optional[CrawlDiagnosis] = None
 
 
 def _site_for_run(site: SiteConfig, request: CrawlRequest) -> SiteConfig:
@@ -152,6 +154,7 @@ class CrawlRunner:
         stats = Stats()
         snapshots: Dict[str, Dict[str, Any]] = {}
         queries = list(request.queries or [request.keyword])
+        diagnostics = CrawlDiagnostics(run_site, request.output)
         executed_queries: List[str] = []
         should_stop = events.should_stop or (lambda: False)
 
@@ -167,6 +170,7 @@ class CrawlRunner:
             reason: str,
             item: Optional[Dict[str, Any]] = None,
         ) -> None:
+            diagnostics.page_error(stage)
             if failure_store is not None:
                 failure_store.record(stage, url, reason, item=item)
             if events.on_page_error is not None:
@@ -254,6 +258,7 @@ class CrawlRunner:
                     downloader=downloader,
                     on_rows=self.enricher.enrich_page if self.enricher is not None else None,
                     llm_text=self.enricher is not None and self.enricher.needs_text,
+                    observe_rows=lambda rows, primary=index == 1: diagnostics.observe(rows, primary=primary),
                 )
                 stats.merge(spider.run())
                 snapshots.update(spider.snapshot)
@@ -261,8 +266,9 @@ class CrawlRunner:
             risk = fetcher.risk_summary()
             pending = failure_store.count_pending() if failure_store is not None else 0
 
+        stopped = should_stop()
         change = None
-        if snapshots and not (stats.errors or stats.aborted or should_stop()):
+        if snapshots and not (stats.errors or stats.aborted or stopped):
             change = compare_and_save(
                 request.output,
                 snapshots,
@@ -284,4 +290,8 @@ class CrawlRunner:
             queries=executed_queries,
             change=change,
             pipeline=pipeline,
+            diagnosis=diagnostics.finish(
+                stats, keyword=queries[0], variables=request.variables, storage_state=state,
+                stopped=stopped, save=not request.dry_run,
+            ),
         )

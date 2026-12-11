@@ -104,6 +104,7 @@ class Spider:
         downloader: Optional[Any] = None,
         on_rows: Optional[Callable[[List[Dict[str, Any]], str], List[Dict[str, Any]]]] = None,
         llm_text: bool = False,
+        observe_rows: Optional[Callable[[List[Dict[str, Any]]], None]] = None,
     ) -> None:
         self.site = site
         self.fetcher = fetcher
@@ -111,6 +112,7 @@ class Spider:
         # 页面级 LLM 钩子：一页的所有列表行先过一遍，再逐条写盘。
         # 返回 None 表示"没处理"，保持原列表。
         self.on_rows = on_rows
+        self.observe_rows = observe_rows
         # 站点配了 llm.extract 但没有 extract: 时，顺手抽一份 _llm_text 供 LLM 用；
         # 用完由钩子 pop 掉，不写进 CSV / JSONL。
         self.llm_text = bool(llm_text)
@@ -485,6 +487,8 @@ class Spider:
                         containers,
                     )
 
+            if self.observe_rows is not None:
+                self.observe_rows(rows)
             rows = self._apply_row_hook(rows, resp.url)
             self._handle_rows(rows, resp.url)
 
@@ -553,6 +557,8 @@ class Spider:
             ):
                 for row in rows:
                     self._attach_content(row, soup, resp.url)
+            if self.observe_rows is not None:
+                self.observe_rows(rows)
             rows = self._apply_row_hook(rows, resp.url)
             self._handle_rows(rows, resp.url)
 
