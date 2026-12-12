@@ -7,6 +7,8 @@
 from __future__ import annotations
 
 import tkinter as tk
+from tkinter import ttk
+from urllib.parse import urlsplit
 from typing import Callable, Optional, Sequence
 
 from ..config import SiteConfig
@@ -23,10 +25,8 @@ from .theme import (
     FONT_CODE,
     FONT_SMALL,
     INPUT_BG,
-    LIGHT_BG,
-    LIGHT_INK,
-    LIGHT_LINE,
-    LIGHT_MUTED,
+    CARD_2,
+    TEXT,
     MUTED,
     DIALOG_X,
     DIALOG_Y,
@@ -34,6 +34,7 @@ from .theme import (
 )
 from .fx import bind_hover
 from .widgets import (
+    Choice,
     bind_click,
     card,
     hairline,
@@ -84,20 +85,35 @@ class SiteLibraryDialog(tk.Toplevel):
         head = tk.Frame(inner, bg=CARD)
         head.pack(fill="x")
         section_label(head, "站点库", "LIBRARY").pack(side="left")
+        self._count = tk.StringVar(value="0 个站点")
         tk.Label(
             head,
-            text=f"{len(sites)} 个站点 · 点击卡片切换",
+            textvariable=self._count,
             font=FONT_SMALL,
             fg=FAINT,
             bg=CARD,
         ).pack(side="left", padx=(10, 0))
-        link_button(head, "关闭", self._close).pack(side="right")
         if self._on_open_templates is not None:
             link_button(head, "模板市场", self._open_templates).pack(
                 side="right", padx=(0, 14)
             )
         hairline(inner).pack(fill="x", pady=(10, 10))
 
+        self._sites = sorted(sites, key=lambda site: site.key != current)
+        self._query = tk.StringVar()
+        self._scope = "全部"
+        self._choices = {}
+        tools = tk.Frame(inner, bg=CARD)
+        tools.pack(fill="x", pady=(0, 12))
+        for scope in ("全部", "可搜索", "JSON", "离线包"):
+            option = Choice(tools, scope, lambda key=scope: self._filter(key))
+            option.pack(side="left", padx=(0, 3))
+            self._choices[scope] = option
+        tk.Label(tools, text="搜索站点", bg=CARD, fg=MUTED, font=FONT_SMALL).pack(side="left", padx=(14, 8))
+        search = ttk.Entry(tools, textvariable=self._query, font=FONT_SMALL, style="Search.TEntry")
+        search.pack(side="left", fill="x", expand=True)
+        search.bind("<Return>", lambda _: self._pick(self._matches()[0].key) if self._matches() else None)
+        search.focus_set()
         body = tk.Frame(inner, bg=CARD)
         body.pack(fill="both", expand=True)
         body.columnconfigure(0, weight=1)
@@ -124,21 +140,18 @@ class SiteLibraryDialog(tk.Toplevel):
             "<Configure>",
             lambda e: self._canvas.itemconfigure(self._window, width=e.width),
         )
-        self._canvas.bind("<Enter>", self._bind_wheel)
-        self._canvas.bind("<Leave>", self._unbind_wheel)
-
+        self.bind("<MouseWheel>", self._on_wheel)
+        self._query.trace_add("write", lambda *_: self._filter(self._scope))
+        self._filter("全部")
         if not sites:
             body.pack_forget()
             self._empty(inner)
-        else:
-            for index, site in enumerate(sites):
-                self._add_card(site, index // 2, index % 2)
 
         footer = tk.Frame(inner, bg=CARD)
         footer.pack(fill="x", pady=(10, 0))
         tk.Label(
             footer,
-            text="卡片显示站点配置摘要；切换后任务参数会重置为该站点的默认值。",
+            text="可按站点名称、别名或域名搜索，按回车切换到首个匹配站点。",
             font=FONT_SMALL,
             fg=FAINT,
             bg=CARD,
@@ -152,11 +165,35 @@ class SiteLibraryDialog(tk.Toplevel):
 
     # ------------------------------------------------------------------
 
+    def _matches(self):
+        term = self._query.get().strip().casefold()
+        return [site for site in self._sites
+                if (self._scope == "全部" or (self._scope == "可搜索" and site.needs_keyword)
+                    or (self._scope == "JSON" and site.source == "json")
+                    or (self._scope == "离线包" and site.fixtures))
+                and term in " ".join([site.key, site.name, *site.aliases,
+                                     urlsplit(site.entry_url).hostname or ""]).casefold()]
+
+    def _filter(self, scope):
+        self._scope = scope
+        for name, option in self._choices.items():
+            option.select(name == scope)
+        for child in self._grid.winfo_children():
+            child.destroy()
+        matches = self._matches()
+        self._count.set(f"{len(matches)} / {len(self._sites)} 个站点")
+        for index, site in enumerate(matches):
+            self._add_card(site, index // 2, index % 2)
+        if not matches:
+            tk.Label(self._grid, text="没有匹配的站点，试试其他名称或分类", font=FONT_SMALL,
+                     bg=INPUT_BG, fg=MUTED).grid(row=0, column=0, columnspan=2, pady=48)
+        self._canvas.yview_moveto(0)
+
     def _add_card(self, site: SiteConfig, row: int, column: int) -> None:
         index = row * 2 + column + 1
         current = site.key == self._current
         frame = tk.Frame(
-            self._grid, bg=LIGHT_BG, highlightbackground=LIGHT_LINE,
+            self._grid, bg=CARD_2, highlightbackground=BORDER,
             highlightthickness=1, bd=0,
         )
         frame.grid(
@@ -166,38 +203,38 @@ class SiteLibraryDialog(tk.Toplevel):
         )
         frame.configure(takefocus=1)
         tk.Frame(
-            frame, bg=ACCENT if current else LIGHT_LINE, height=1
+            frame, bg=ACCENT if current else BORDER, height=1
         ).pack(fill="x")
 
-        body = tk.Frame(frame, bg=LIGHT_BG)
+        body = tk.Frame(frame, bg=CARD_2)
         body.pack(fill="both", expand=True, padx=14, pady=(12, 12))
 
-        head = tk.Frame(body, bg=LIGHT_BG)
+        head = tk.Frame(body, bg=CARD_2)
         head.pack(fill="x")
         tk.Label(
-            head, text=f"SITE {index:02d}", font=FONT_CODE, fg=LIGHT_MUTED,
-            bg=LIGHT_BG, anchor="w",
+            head, text=f"{site.source.upper()}    /    {index:02d}", font=FONT_CODE, fg=MUTED,
+            bg=CARD_2, anchor="w",
         ).pack(side="left")
         if current:
             tk.Label(
-                head, text="当前", font=FONT_CODE, fg=ACCENT, bg=LIGHT_INK,
+                head, text="当前", font=FONT_CODE, fg=ACCENT, bg=INPUT_BG,
                 padx=6, pady=1,
             ).pack(side="right")
 
         tk.Label(
             body,
-            text=site.key.upper(),
+            text=site.name, wraplength=310, justify="left",
             font=(FONT_BOLD[0], 15, "bold"),
-            fg=LIGHT_INK,
-            bg=LIGHT_BG,
+            fg=TEXT,
+            bg=CARD_2,
             anchor="w",
         ).pack(fill="x", pady=(6, 0))
         tk.Label(
             body,
-            text=site.name,
+            text=site.key,
             font=FONT_SMALL,
-            fg=LIGHT_MUTED,
-            bg=LIGHT_BG,
+            fg=MUTED,
+            bg=CARD_2,
             anchor="w",
             justify="left",
             wraplength=330,
@@ -206,33 +243,33 @@ class SiteLibraryDialog(tk.Toplevel):
         url = site.sitemap.url if site.sitemap is not None else site.entry_url
         tk.Label(
             body,
-            text=_clip(url, 64),
+            text="离线样本" if site.fixtures else _clip(urlsplit(url).hostname or site.key, 45),
             font=FONT_SMALL,
-            fg=LIGHT_MUTED,
-            bg=LIGHT_BG,
+            fg=MUTED,
+            bg=CARD_2,
             anchor="w",
         ).pack(fill="x")
 
-        tk.Frame(body, bg=LIGHT_LINE, height=1).pack(fill="x", pady=(10, 8))
+        tk.Frame(body, bg=BORDER, height=1).pack(fill="x", pady=(10, 8))
 
-        meta = tk.Frame(body, bg=LIGHT_BG)
+        meta = tk.Frame(body, bg=CARD_2)
         meta.pack(fill="x")
         stats = (
             ("字段", str(len(site.field_names))),
-            ("页数", str(site.page_limit)),
+            ("网址" if site.sitemap else "页数", str(site.page_limit)),
             ("间隔", f"{site.delay:g}s"),
             ("详情", "开" if site.detail else "关"),
         )
         for label, value in stats:
-            cell = tk.Frame(meta, bg=LIGHT_BG)
+            cell = tk.Frame(meta, bg=CARD_2)
             cell.pack(side="left", padx=(0, 16))
             tk.Label(
-                cell, text=label, font=FONT_CODE, fg=LIGHT_MUTED,
-                bg=LIGHT_BG, anchor="w",
+                cell, text=label, font=FONT_CODE, fg=MUTED,
+                bg=CARD_2, anchor="w",
             ).pack(anchor="w")
             tk.Label(
-                cell, text=value, font=FONT_SMALL, fg=LIGHT_INK,
-                bg=LIGHT_BG, anchor="w",
+                cell, text=value, font=FONT_SMALL, fg=TEXT,
+                bg=CARD_2, anchor="w",
             ).pack(anchor="w", pady=(2, 0))
 
         latest = self._latest.get(site.key)
@@ -242,15 +279,15 @@ class SiteLibraryDialog(tk.Toplevel):
                 note += f" · 失败 {latest.get('errors')}"
         else:
             note = "还没有运行记录"
-        footer = tk.Frame(body, bg=LIGHT_BG)
+        footer = tk.Frame(body, bg=CARD_2)
         footer.pack(fill="x", pady=(8, 0))
         tk.Label(
-            footer, text=note, font=FONT_SMALL, fg=LIGHT_MUTED,
-            bg=LIGHT_BG, anchor="w",
+            footer, text=note, font=FONT_SMALL, fg=MUTED,
+            bg=CARD_2, anchor="w",
         ).pack(side="left")
         tk.Label(
             footer, text="已选中" if current else "点击切换 →",
-            font=FONT_CODE, fg=LIGHT_MUTED, bg=LIGHT_BG,
+            font=FONT_CODE, fg=MUTED, bg=CARD_2,
         ).pack(side="right")
 
         bind_click(frame, lambda key=site.key: self._pick(key))
@@ -262,13 +299,13 @@ class SiteLibraryDialog(tk.Toplevel):
         )
         frame.bind(
             "<FocusOut>",
-            lambda _e: frame.configure(highlightbackground=LIGHT_LINE),
+            lambda _e: frame.configure(highlightbackground=BORDER),
             add="+",
         )
         bind_hover(
             frame,
-            lambda: frame.configure(highlightbackground=LIGHT_INK),
-            lambda: frame.configure(highlightbackground=LIGHT_LINE),
+            lambda: frame.configure(highlightbackground=TEXT),
+            lambda: frame.configure(highlightbackground=BORDER),
         )
         frame.bind("<Return>", lambda _e: self._pick(site.key), add="+")
         frame.bind("<space>", lambda _e: self._pick(site.key), add="+")
@@ -301,7 +338,6 @@ class SiteLibraryDialog(tk.Toplevel):
     # ------------------------------------------------------------------
 
     def _close(self) -> None:
-        self._unbind_wheel()
         self.destroy()
 
     def _pick(self, key: str) -> None:
@@ -311,15 +347,6 @@ class SiteLibraryDialog(tk.Toplevel):
     def _open_templates(self) -> None:
         if self._on_open_templates is not None:
             self._on_open_templates()
-
-    def _bind_wheel(self, _event=None) -> None:
-        self._canvas.bind_all("<MouseWheel>", self._on_wheel)
-
-    def _unbind_wheel(self, _event=None) -> None:
-        try:
-            self._canvas.unbind_all("<MouseWheel>")
-        except tk.TclError:
-            pass
 
     def _on_wheel(self, event) -> None:
         try:

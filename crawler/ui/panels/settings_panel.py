@@ -134,8 +134,8 @@ class SettingsPanelMixin:
             "create_database": True,
         }
 
-    def _open_settings(self) -> None:
-        SettingsDialog(
+    def _open_settings(self, section=None) -> None:
+        dialog = SettingsDialog(
             self.root,
             self.settings,
             self._apply_settings,
@@ -143,6 +143,8 @@ class SettingsPanelMixin:
             config_path=self.config_path,
             on_config_changed=lambda: self._reload_sites(None),
         )
+        if section:
+            dialog._select_section(section)
 
     def _start_embedded_api(self) -> None:
         """按设置启动内嵌 API；端口占用时只写日志与运行记录。"""

@@ -158,13 +158,11 @@ def card(parent: tk.Misc, *, interactive: bool = False) -> tk.Frame:
 
         paint(BORDER)
         # 角块要在内容创建完成后再置顶，否则会被卡片里的 Frame 盖住
-        frame.after_idle(
-            lambda: [
+        def lift_corners(_event):
+            for canvas, _box in corners:
                 canvas.tk.call("raise", canvas._w)
-                for canvas, _box in corners
-                if canvas.winfo_exists()
-            ]
-        )
+
+        frame.bind("<Map>", lift_corners, add="+")
         frame.play_in = lambda: None  # type: ignore[attr-defined]
 
         def reveal() -> None:
@@ -316,25 +314,38 @@ def _bind_card_press(
 
 
 def section_label(parent: tk.Misc, text: str, code: str = "") -> tk.Frame:
-    """小节标题：定位竖线 + 中文标题 + 加了字距的拉丁标识。
-
-    竖线只用于对齐视线，不承担「这里很重要」的语义；
-    章节标识去掉了旧的 ``//`` 前缀，减少无意义的装饰字符。
-    """
+    """面板与对话框共用同一组标题、强调线和辅助文字。"""
     bg = surface_of(parent)
     box = tk.Frame(parent, bg=bg)
-    tk.Frame(
-        box,
-        bg=DIVIDER if FLAT_UI else BORDER_STRONG,
-        width=1,
-        height=16 if FLAT_UI else 12,
-    ).pack(side="left", padx=(0, 10), pady=(2, 0))
+    tk.Frame(box, bg=ACCENT, width=3, height=15).pack(side="left", padx=(0, 10))
     tk.Label(box, text=text, font=FONT_SECTION, fg=TEXT, bg=bg).pack(side="left")
     if code:
         tk.Label(
             box, text=tracked(code), font=FONT_KICKER, fg=FAINT, bg=bg,
         ).pack(side="left", padx=(10, 0), pady=(4, 0))
     return box
+
+
+class Choice(tk.Label):
+    """可用键盘操作的分段选项，焦点与选中状态相互独立。"""
+
+    def __init__(self, parent, title, action, **kwargs):
+        self._bg = surface_of(parent)
+        super().__init__(parent, text=title, font=FONT_SMALL, anchor="w", cursor="hand2",
+                         takefocus=True, bd=0, highlightthickness=1, highlightcolor=ACCENT,
+                         padx=10, pady=6, **kwargs)
+        self.active = False
+        self.select(False)
+        self.bind("<Enter>", lambda _: self.select(self.active, hover=True))
+        self.bind("<Leave>", lambda _: self.select(self.active))
+        for event in ("<Button-1>", "<Return>", "<space>"):
+            self.bind(event, lambda _: action())
+
+    def select(self, active, *, hover=False):
+        self.active = active
+        bg = CARD_2 if active or hover else self._bg
+        self.configure(bg=bg, fg=ACCENT if active else TEXT if hover else MUTED,
+                       highlightbackground=BORDER if active else bg)
 
 
 class FxButton(tk.Canvas):

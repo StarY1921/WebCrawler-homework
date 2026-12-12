@@ -171,7 +171,7 @@ _HERO_FLOW_STEPS = ("站点", "列表", "详情", "落盘")
 # 页面标题带：(拉丁标识, 衬线标题, 一行说明)
 _PAGE_HEADS = {
     "collect": ("WORKSPACE", "采集工作台", ""),
-    "flow": ("PIPELINE", "流水线", "站点 → 列表 → 详情 → 落盘 · 点卡片编辑该环节"),
+    "flow": ("PIPELINE", "流水线", "选择节点查看配置与运行数据"),
     "site": ("SOURCE", "站点配置", "字段、去重与运行历史"),
     "log": ("LOG", "运行日志", "按级别筛选、搜索与失败诊断"),
     "result": ("RESULTS", "结果预览", "实时写入的条目与导出"),
@@ -2174,6 +2174,7 @@ class CrawlerApp(
         if self._palette is not None:
             return
         commands = [
+            Command("采集助手", "描述需求，预览方案和样本", self._open_assistant),
             Command("开始抓取", "使用当前站点与参数启动", self._start, "F5"),
             Command("停止抓取", "停止当前任务，已写入的数据保留", self._stop, "Esc"),
             Command("暂停 / 继续", "在页面或条目边界暂停", self._toggle_pause),
@@ -2237,7 +2238,7 @@ class CrawlerApp(
             Command("站点视图", "查看当前站点配置表与历史", lambda: self._switch_view("site"), "Ctrl+2"),
             Command("日志视图", "全屏查看运行日志", lambda: self._switch_view("log"), "Ctrl+3"),
             Command("结果视图", "实时结果表格，上方带日志与可拖动分隔条", lambda: self._switch_view("result"), "Ctrl+4"),
-            Command("流水线视图", "站点 → 列表 → 详情 → 落盘画布与抽屉", lambda: self._switch_view("flow"), "Ctrl+5"),
+            Command("流水线视图", "查看数据处理步骤，编辑站点规则", lambda: self._switch_view("flow"), "Ctrl+5"),
         ]
         self._palette = CommandPalette(
             self.root, commands, on_close=self._on_palette_closed
@@ -2265,6 +2266,8 @@ class CrawlerApp(
 
     def _clear_log(self) -> None:
         self._log_records.clear()
+        self._log_counts = dict.fromkeys(self._log_counts, 0)
+        self._sync_log_badges()
         self.log.configure(state="normal")
         self.log.delete("1.0", "end")
         self.log.configure(state="disabled")
@@ -2315,6 +2318,7 @@ class CrawlerApp(
             self.log.insert("end", text + "\n")
 
     def _rebuild_log(self) -> None:
+        self._sync_log_badges()
         self._log_search_job = None
         self.log.configure(state="normal")
         self.log.delete("1.0", "end")
@@ -3395,9 +3399,13 @@ class CrawlerApp(
                 level = "WARNING"
             elif text.startswith("INFO"):
                 level = "INFO"
+            if len(self._log_records) == self._log_records.maxlen:
+                self._log_counts[self._log_records[0][0]] -= 1
+            self._log_counts[level] += 1
             self._log_records.append((level, text))
             if self._log_matches(level, text):
                 matched.append((level, text))
+        self._sync_log_badges()
         if not matched:
             return
 

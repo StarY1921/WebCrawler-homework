@@ -1,4 +1,4 @@
-"""流水线画布：点阵底 + 四张浮动卡（站点 → 列表 → 详情 → 落盘）+ 右侧抽屉。
+"""流水线画布：处理流程和规则布局。规则视图包含四张浮动卡（站点 → 列表 → 详情 → 落盘）+ 右侧抽屉。
 
 参考 Railway 的项目画布：卡片之间用带箭头的直角折线相连，点卡片打开该环节的
 编辑器，运行中卡片实时显示阶段状态和计数，连向当前阶段的那条线会流动。
@@ -46,7 +46,9 @@ from ..theme import (
     WARN,
     tracked,
 )
+from ..process_map import ProcessMap
 from ..widgets import (
+    Choice,
     ghost_button,
     hairline,
     link_button,
@@ -98,14 +100,26 @@ class PipelineMixin:
         )
         stage.grid(row=0, column=0, sticky="nsew")
         stage.columnconfigure(0, weight=1)
-        stage.rowconfigure(1, weight=1)
+        stage.rowconfigure(2, weight=1)
         self._pipe_stage = stage
         self._build_pipe_toolbar(stage)
         hairline(stage, BORDER).grid(row=0, column=0, sticky="sew")
 
         canvas = tk.Canvas(stage, bg=BG, highlightthickness=0, bd=0)
-        canvas.grid(row=1, column=0, sticky="nsew")
+        canvas.grid(row=2, column=0, sticky="nsew")
         self._pipe_canvas = canvas
+        self._process_map = ProcessMap(stage, self)
+        self._process_map.grid(row=2, column=0, sticky="nsew")
+        tabs = tk.Frame(stage, bg=BG)
+        tabs.grid(row=1, column=0, sticky="ew", padx=18, pady=(10, 0))
+        self._map_tab = Choice(tabs, "处理流程", lambda: self._show_process(True))
+        self._map_tab.pack(side="left")
+        self._rule_tab = Choice(tabs, "规则布局", lambda: self._show_process(False))
+        self._rule_tab.pack(side="left", padx=6)
+        self._map_status = tk.Label(tabs, bg=BG, font=FONT_SMALL, fg=MUTED)
+        self._map_status.pack(side="right")
+        self._map_tab.select(True)
+        canvas.grid_remove()
         # 卡片偏移按画布宽高取比例保存：窗口缩放后位置仍然合理
         self._pipe_frac: dict[int, tuple[float, float]] = {}
         self._pipe_rects: dict[int, tuple[float, float, float, float]] = {}
@@ -130,10 +144,25 @@ class PipelineMixin:
         self._drawer_w = DRAWER_MIN + 20
         self._build_drawer(drawer)
 
-        for key in set(_PIPE_COUNTERS) | {"errors"}:
+        for key in set(_PIPE_COUNTERS) | {"errors", "dups"}:
             self.metric_vars[key].trace_add(
                 "write", lambda *_: self._schedule_pipeline()
             )
+
+    def _show_process(self, enabled: bool):
+        self._map_tab.select(enabled)
+        self._rule_tab.select(not enabled)
+        if enabled:
+            self._reset_layout_btn.pack_forget()
+        else:
+            self._reset_layout_btn.pack(side="left", padx=(14, 0))
+        if enabled:
+            self._pipe_canvas.grid_remove()
+            self._process_map.grid()
+        else:
+            self._process_map.grid_remove()
+            self._pipe_canvas.grid()
+        self._draw_pipeline(grid=True)
 
     def _build_pipe_toolbar(self, parent: tk.Frame) -> None:
         bar = tk.Frame(parent, bg=BG)
@@ -172,9 +201,7 @@ class PipelineMixin:
         links = tk.Frame(actions, bg=BG)
         links.pack(side="right", padx=(0, 20))
         link_button(links, "站点库", self._open_site_library).pack(side="left")
-        link_button(links, "复位布局", self._reset_pipe_layout).pack(
-            side="left", padx=(14, 0)
-        )
+        self._reset_layout_btn = link_button(links, "复位布局", self._reset_pipe_layout)
         link_button(links, "打开输出", self._open_last_output).pack(
             side="left", padx=(14, 0)
         )
@@ -290,11 +317,15 @@ class PipelineMixin:
         filters.pack_forget()
         search.pack_forget()
         if compact:
+            self._log_title.pack_forget()
+            self._log_activity.pack_forget()
             head.grid_configure(padx=14, pady=(12, 8))
             wrap.grid_configure(padx=14, pady=(0, 14))
             filters.pack(in_=head, side="top", fill="x", pady=(10, 0))
             search.pack(side="left", fill="x", expand=True)
         else:
+            self._log_title.pack(side="left")
+            self._log_activity.pack(side="left", padx=(10, 8))
             head.grid_configure(padx=20, pady=(18, 12))
             wrap.grid_configure(padx=20, pady=(0, 18))
             filters.pack(in_=row1, side="left", padx=(8, 0))
@@ -355,6 +386,16 @@ class PipelineMixin:
         canvas = getattr(self, "_pipe_canvas", None)
         if canvas is None:
             return
+        if self._map_tab.active:
+            if getattr(self, "_view", "") == "flow":
+                state = {"idle": "待命", "running": "采集中", "paused": "暂停", "error": "出错",
+                         "stopped": "已停止", "stopping": "停止中", "done": "已结束"}.get(self._flow_state, "")
+                self._map_status.configure(text=f"{state}    /    写入 {self.metric_vars['items'].get()} 条"
+                                           f"    /    失败 {self.metric_vars['errors'].get()}")
+                self._process_map.paint()
+                self._ensure_pipe_anim()
+            return
+        self._map_status.configure(text="拖动卡片调整位置")
         try:
             width = canvas.winfo_width()
             height = canvas.winfo_height()
@@ -699,7 +740,8 @@ class PipelineMixin:
             return
         self._pipe_dash = (self._pipe_dash + 2) % _FLOW_PERIOD
         try:
-            self._pipe_canvas.itemconfigure(
+            target = self._process_map.canvas if self._map_tab.active else self._pipe_canvas
+            target.itemconfigure(
                 "pipe_live", dashoffset=(-self._pipe_dash) % _FLOW_PERIOD
             )
             if effects.enabled("rich"):
@@ -833,7 +875,7 @@ class PipelineMixin:
         else:
             self._pipe_title_var.set(site.name or site.key)
             url = site.sitemap.url if site.sitemap is not None else site.entry_url
-            self._pipe_url_var.set(_clip(url, 64))
+            self._pipe_url_var.set(_clip(urlparse(url).hostname or site.key, 26))
         self._load_pipe_layout()
         self._sync_monitor()
         self._draw_pipeline()

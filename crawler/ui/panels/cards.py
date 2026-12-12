@@ -47,6 +47,7 @@ from ..theme import (
     WARN,
 )
 from ..widgets import (
+    Choice,
     PhaseRail,
     bind_row_feedback,
     card,
@@ -105,6 +106,7 @@ class CardsMixin:
             head, "详细模式", self._toggle_ui_mode
         )
         self._mode_btn.pack(side="right")
+        link_button(head, "采集助手", self._open_assistant).pack(side="right", padx=(8, 12))
         # 运行中整组链接收起，任务卡只留下状态带与停止/暂停
         self._task_links = tk.Frame(head, bg=CARD)
         self._task_links.pack(side="right")
@@ -481,6 +483,46 @@ class CardsMixin:
             self._overview_repair.pack_forget()
         self._overview_alert.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(10, 0))
 
+    def _open_assistant(self):
+        from ..assistant_dialog import AssistantDialog
+
+        if self._assistant_busy():
+            self._toast("请等当前任务结束后使用采集助手", WARN)
+            return
+        AssistantDialog(self)
+
+    def _assistant_busy(self):
+        return (self._check_running or self._smart_busy or self._queue_active
+                or (self.worker is not None and self.worker.is_alive()))
+
+    def _apply_collection_plan(self, plan):
+        if self._assistant_busy() or self.config.sites.get(plan.site.key) != plan.site:
+            raise ValueError("任务状态或站点配置已变化，请重新生成方案。")
+        self._switch_view("collect")
+        self._reload_sites(select=plan.site.key)
+        self._simple_mode = False
+        self._apply_ui_mode()
+        self.keyword_var.set(plan.keyword)
+        self.max_pages_var.set(str(plan.pages))
+        self.limit_var.set(str(plan.limit))
+        self.format_var.set(plan.fmt)
+        for name in ("expand_var", "video_download_var"):
+            if hasattr(self, name):
+                getattr(self, name).set(False)
+        self._update_budget()
+        self._toast("方案已填入详细模式 · 核对后可开始抓取", ACCENT)
+
+    def _filter_level(self, name):
+        self._log_level_var.set(name)
+        self._rebuild_log()
+
+    def _sync_log_badges(self):
+        for name, level in (("全部", ""), ("信息", "INFO"), ("警告", "WARNING"), ("错误", "ERROR")):
+            count = self._log_counts[level] if level else len(self._log_records)
+            badge = self._log_badges[name]
+            badge.configure(text=f"{name}   {count}")
+            badge.select(self._log_level_var.get() == name)
+
     def _build_log_card(self, parent: tk.Frame) -> None:
         # 日志卡改成和其它区块一致的白色/石墨面板，只让正文区保持深色控制台
         frame = card(parent)
@@ -497,30 +539,31 @@ class CardsMixin:
         row1 = tk.Frame(head, bg=CARD)
         row1.pack(fill="x")
         self._log_head_row1 = row1
-        section_label(row1, "运行日志", "LOG").pack(side="left")
-        tk.Label(
+        self._log_title = section_label(row1, "运行日志", "LOG")
+        self._log_title.pack(side="left")
+        self._log_activity = tk.Label(
             row1,
             textvariable=self.activity_var,
             font=FONT_SMALL,
             fg=FAINT,
             bg=CARD,
             anchor="w",
-        ).pack(side="left", padx=(10, 8))
+        )
+        self._log_activity.pack(side="left", padx=(10, 8))
 
         self._log_level_var = tk.StringVar(value="全部")
         self._log_search_var = tk.StringVar()
         filters = tk.Frame(head, bg=CARD)
         self._log_filters = filters
-        level = ttk.Combobox(
-            filters,
-            textvariable=self._log_level_var,
-            values=("全部", "信息", "警告", "错误"),
-            state="readonly",
-            width=5,
-            font=FONT_SMALL,
-        )
-        level.pack(side="left")
-        level.bind("<<ComboboxSelected>>", lambda _e: self._rebuild_log())
+        self._log_counts = dict.fromkeys(("", "INFO", "WARNING", "ERROR"), 0)
+        self._log_badges = {}
+        self._log_levels = tk.Frame(head, bg=CARD)
+        self._log_levels.pack(fill="x", pady=(10, 0))
+        for name in ("全部", "信息", "警告", "错误"):
+            badge = Choice(self._log_levels, name, lambda key=name: self._filter_level(key))
+            badge.pack(side="left", padx=(0, 6))
+            self._log_badges[name] = badge
+        self._sync_log_badges()
         tk.Label(
             filters, text="搜索", font=FONT_SMALL, fg=FAINT, bg=CARD,
         ).pack(side="left", padx=(10, 6))

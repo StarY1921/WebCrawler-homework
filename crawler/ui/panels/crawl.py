@@ -464,7 +464,9 @@ class CrawlFlowMixin:
             )
         else:
             self._append(f"输出前缀：{out_base}")
-        overrides = {} if demo else self._network_overrides()
+        server = self._demo_server
+        local_demo = demo or (server is not None and site.entry_url in (server.url, server.json_url))
+        overrides = {} if local_demo else self._network_overrides()
         proxies = overrides.get("proxies") or ([overrides["proxy"]] if overrides.get("proxy") else [])
         if len(proxies) > 1:
             self._append(f"网络：代理池 {len(proxies)} 个，按请求轮换")
@@ -476,7 +478,7 @@ class CrawlFlowMixin:
 
         if site.needs_keyword:
             self._append(f"关键词：{keyword}（网址里的 {{keyword}} 已替换）")
-        storage_state = None if demo else self._forced_state or self._login_state_for(site)
+        storage_state = None if local_demo else self._forced_state or self._login_state_for(site)
         self._forced_state = None
         expand_var = getattr(self, "expand_var", None)
         expand = bool(expand_var and expand_var.get() and site.needs_keyword and not site.fixtures)
@@ -577,7 +579,7 @@ class CrawlFlowMixin:
                 queries=queries,
                 variables=dict(variables or {}),
                 concurrency=concurrency,
-                storage_state=storage_state or self._login_state_for(site),
+                storage_state=storage_state,
                 use_cache=True,
                 user_agents=overrides.get("user_agents"),
                 proxies=overrides.get("proxies"),

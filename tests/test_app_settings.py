@@ -396,6 +396,71 @@ class OverviewPipelineLayoutTest(unittest.TestCase):
         )
         return app
 
+    def test_process_map_and_rules_are_switchable(self):
+        app = self._make_app()
+        app._switch_view("flow")
+        graph = app._process_map
+        self.assertEqual(len(graph.stages()), 6)
+        self.assertIn("text", graph.stages()[4].detail)
+        graph.select(4)
+        self.assertIn("text", graph.detail.get())
+        app._show_process(False)
+        self.assertEqual(app._pipe_canvas.winfo_manager(), "grid")
+        app._show_process(True)
+        self.assertEqual(graph.winfo_manager(), "grid")
+        self.assertEqual(app._pipe_canvas.winfo_manager(), "")
+
+    def test_assistant_plan_is_explicit_and_never_starts_on_apply(self):
+        from crawler.collection_plan import make_plan
+        app = self._make_app(Settings(site="quotes", simple_mode=True, effects="off"))
+        with mock.patch.object(app, "_start") as start:
+            app._apply_collection_plan(make_plan("quotes 前 2 页 8 条 导出为 Excel", app.config.sites))
+            self.assertFalse(app._simple_mode)
+            self.assertEqual(app.max_pages_var.get(), "2")
+            self.assertEqual(app.limit_var.get(), "8")
+            self.assertEqual(app.format_var.get(), "xlsx")
+            start.assert_not_called()
+
+    def test_library_filter_and_settings_navigation(self):
+        from crawler.ui.site_library import SiteLibraryDialog
+        from crawler.ui.settings_dialog import SettingsDialog
+        app = self._make_app()
+        library = SiteLibraryDialog(app.root, list(app.config.sites.values()), None, [], lambda _: None)
+        library._query.set("missing-site")
+        self.assertEqual(len(library._matches()), 0)
+        library._query.set("QUOTES")
+        self.assertEqual(library._matches()[0].key, "quotes")
+        library.destroy()
+        prefs = SettingsDialog(app.root, None, lambda _: None, base_dir=app.base_dir)
+        prefs._select_section("网络覆盖")
+        self.assertEqual(prefs._sections["网络覆盖"].winfo_manager(), "pack")
+        self.assertFalse(prefs._sections["外观与采集"].winfo_manager())
+        prefs.destroy()
+
+    def test_assistant_invalidates_results_and_cancel_does_not_apply(self):
+        from crawler.ui.assistant_dialog import AssistantDialog
+        app = self._make_app()
+        old = app.format_var.get()
+        window = AssistantDialog(app)
+        window.example("quotes 前 2 页 导出为 Excel")
+        self.assertEqual(window.plan.fmt, "xlsx")
+        window.prompt.set("quotes 前 1 页")
+        self.assertIsNone(window.plan)
+        window._apply()
+        self.assertEqual(app.format_var.get(), old)
+        window.destroy()
+        self.assertTrue(window.cancel.is_set())
+
+    def test_log_level_shortcuts_show_counts_and_clear(self):
+        app = self._make_app()
+        app._clear_log()
+        app._append_many(["INFO hello", "ERROR problem", "WARNING slow", "done"])
+        app._filter_level("错误")
+        self.assertEqual(app.log.get("1.0", "end-1c").strip(), "ERROR problem")
+        self.assertIn("4", app._log_badges["全部"].cget("text"))
+        app._clear_log()
+        self.assertIn("0", app._log_badges["错误"].cget("text"))
+
     def test_views_place_single_log_card(self):
         app = self._make_app()
         self.assertEqual(app._view, "collect")

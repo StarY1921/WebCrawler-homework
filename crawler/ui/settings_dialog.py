@@ -31,8 +31,6 @@ from .theme import (
     CARD,
     CARD_X,
     CARD_Y,
-    FAINT,
-    FONT_CODE,
     FONT_SMALL,
     INPUT_BG,
     MUTED,
@@ -47,6 +45,7 @@ from .widgets import (
     link_button,
     primary_button,
     scrollbar,
+    Choice,
     section_label,
     secondary_button,
 )
@@ -114,10 +113,10 @@ class SettingsDialog(tk.Toplevel):
         screen_w = self.winfo_screenwidth()
         screen_h = self.winfo_screenheight()
         height = min(820, max(560, screen_h - 120))
-        x = max(16, (screen_w - 540) // 2)
+        x = max(16, (screen_w - 814) // 2)
         y = max(16, (screen_h - height) // 2 - 20)
-        self.geometry(f"540x{height}+{x}+{y}")
-        self.minsize(500, 420)
+        self.geometry(f"814x{height}+{x}+{y}")
+        self.minsize(735, 545)
         self.transient(master.winfo_toplevel())
         self._base = settings or Settings()
         self._on_save = on_save
@@ -141,17 +140,23 @@ class SettingsDialog(tk.Toplevel):
 
         view = tk.Frame(shell, bg=CARD)
         view.pack(fill="both", expand=True)
+        rail = tk.Frame(view, bg=CARD)
+        rail.pack(side="left", fill="y", padx=(0, 20))
+        section_label(rail, "设置").pack(anchor="w", pady=(2, 18))
+        self._sections = {}
+        self._nav = {}
         canvas = tk.Canvas(view, bg=CARD, highlightthickness=0, bd=0)
         bar = scrollbar(view, canvas.yview, "vertical")
         canvas.configure(yscrollcommand=bar.set)
         bar.pack(side="right", fill="y")
         canvas.pack(side="left", fill="both", expand=True)
 
-        inner = tk.Frame(canvas, bg=CARD)
+        self._canvas = canvas
+        host = tk.Frame(canvas, bg=CARD)
         self._scroll_window = canvas.create_window(
-            (0, 0), window=inner, anchor="nw"
+            (0, 0), window=host, anchor="nw"
         )
-        inner.bind(
+        host.bind(
             "<Configure>",
             lambda _e: canvas.configure(scrollregion=canvas.bbox("all")),
         )
@@ -160,10 +165,20 @@ class SettingsDialog(tk.Toplevel):
             lambda event: canvas.itemconfigure(self._scroll_window, width=event.width),
         )
 
-        section_label(inner, "设置", "PREFERENCES").pack(anchor="w")
+        def page(title, code):
+            pane = tk.Frame(host, bg=CARD)
+            self._sections[title] = pane
+            option = Choice(rail, f"{len(self._sections):02}    {title}",
+                            lambda: self._select_section(title), width=16)
+            option.pack(fill="x", pady=(0, 4))
+            self._nav[title] = option
+            section_label(pane, title, code).pack(anchor="w", pady=(0, 12))
+            return pane
+
+        inner = page("外观与采集", "GENERAL")
         tk.Label(
             inner,
-            text="主题 / 字号 / 字重 / 系统动画下次启动生效；动效强度、背景与网络覆盖保存后立即生效。",
+            text="重启后应用主题、字体和系统动画。动效与背景在保存后立即更新。",
             font=FONT_SMALL,
             fg=MUTED,
             bg=CARD,
@@ -197,9 +212,8 @@ class SettingsDialog(tk.Toplevel):
         self._build_row(inner, "背景", self._background_var, _BACKGROUND_LABELS)
         tk.Label(
             inner,
-            text="动效强度与背景保存后立即生效：简洁 = 数字滚动、趋势画入、卡片悬停、连线流动；"
-            "丰富 = 再加运行中呼吸、扫光、轨道卫星、抽屉滑入。「系统动画」选关闭，或 Windows "
-            "开了减少动画时，所有动效都会强制关闭。",
+            text="简洁模式保留数字滚动和连线动画。丰富模式增加扫光等效果。"
+            "关闭系统动画或启用 Windows 减少动画后，所有动效都会关闭。",
             font=FONT_SMALL, fg=MUTED, bg=CARD, anchor="w", justify="left",
             wraplength=430,
         ).pack(fill="x", pady=(0, 8))
@@ -222,10 +236,7 @@ class SettingsDialog(tk.Toplevel):
             wraplength=430,
         ).pack(fill="x", pady=(0, 4))
 
-        hairline(inner).pack(fill="x", pady=(6, 12))
-        tk.Label(
-            inner, text="网络覆盖", font=FONT_CODE, fg=FAINT, bg=CARD
-        ).pack(anchor="w")
+        inner = page("网络覆盖", "NETWORK")
         tk.Label(
             inner,
             text="只对抓取与选择器检查生效，不改写 sites.yaml；留空表示沿用站点配置。"
@@ -259,10 +270,7 @@ class SettingsDialog(tk.Toplevel):
             inner, "Cookie（整段粘贴）", self._base.cookie, height=2
         )
 
-        hairline(inner).pack(fill="x", pady=(10, 12))
-        tk.Label(
-            inner, text="DeepSeek 智能解析（可选）", font=FONT_CODE, fg=FAINT, bg=CARD
-        ).pack(anchor="w")
+        inner = page("AI 服务", "MODEL")
         tk.Label(
             inner,
             text="只在本地规则认不出站点时调用。只发送你输入的一句话和站点名称/别名，"
@@ -287,10 +295,7 @@ class SettingsDialog(tk.Toplevel):
         self._entry_row(inner, "接口地址", self._llm_base_var)
         self._entry_row(inner, "模型", self._llm_model_var)
 
-        hairline(inner).pack(fill="x", pady=(10, 12))
-        tk.Label(inner, text="MySQL 输出", font=FONT_CODE, fg=FAINT, bg=CARD).pack(
-            anchor="w"
-        )
+        inner = page("MySQL 输出", "DATABASE")
         tk.Label(
             inner,
             text="输出格式选 mysql 时使用；数据库和表不存在会自动创建。",
@@ -331,10 +336,7 @@ class SettingsDialog(tk.Toplevel):
         link_button(mysql_row, "测试连接", self._check_mysql).pack(side="right")
         self._mysql_queue: queue.Queue[str] = queue.Queue()
 
-        hairline(inner).pack(fill="x", pady=(10, 12))
-        tk.Label(inner, text="定时任务", font=FONT_CODE, fg=FAINT, bg=CARD).pack(
-            anchor="w"
-        )
+        inner = page("定时任务", "SCHEDULE")
         self._default_webhook_var = tk.StringVar(value=self._base.default_webhook)
         self._entry_row(inner, "默认 Webhook", self._default_webhook_var)
         tk.Label(
@@ -348,10 +350,7 @@ class SettingsDialog(tk.Toplevel):
             wraplength=300,
         ).pack(fill="x", pady=(0, 6))
 
-        hairline(inner).pack(fill="x", pady=(10, 12))
-        tk.Label(inner, text="更新检查", font=FONT_CODE, fg=FAINT, bg=CARD).pack(
-            anchor="w"
-        )
+        inner = page("更新检查", "UPDATES")
         self._update_url_var = tk.StringVar(value=self._base.update_url)
         self._entry_row(inner, "清单 URL", self._update_url_var)
 
@@ -370,10 +369,7 @@ class SettingsDialog(tk.Toplevel):
         ).pack(side="left", fill="x", expand=True)
         link_button(update_row, "检查更新", self._check_update).pack(side="right")
 
-        hairline(inner).pack(fill="x", pady=(10, 12))
-        tk.Label(inner, text="本地 API", font=FONT_CODE, fg=FAINT, bg=CARD).pack(
-            anchor="w"
-        )
+        inner = page("本地 API", "API")
         tk.Label(
             inner,
             text="给脚本 / 其他程序调用：只监听 127.0.0.1，请求必须带 Bearer 令牌。"
@@ -419,10 +415,7 @@ class SettingsDialog(tk.Toplevel):
             side="right", padx=(0, 10)
         )
 
-        hairline(inner).pack(fill="x", pady=(10, 12))
-        tk.Label(inner, text="站点配置迁移", font=FONT_CODE, fg=FAINT, bg=CARD).pack(
-            anchor="w"
-        )
+        inner = page("站点配置迁移", "CONFIG")
         tk.Label(
             inner,
             text="导出一个 YAML 备份（defaults + sites，不含账号与抓取结果）；"
@@ -461,7 +454,8 @@ class SettingsDialog(tk.Toplevel):
             for child in widget.winfo_children():
                 _bind_wheel(child)
 
-        _bind_wheel(inner)
+        _bind_wheel(host)
+        self._select_section("外观与采集")
         canvas.bind("<MouseWheel>", _wheel)
 
         self.protocol("WM_DELETE_WINDOW", lambda: self.destroy())
@@ -471,6 +465,15 @@ class SettingsDialog(tk.Toplevel):
         animate_window(self)
 
     # ------------------------------------------------------------------
+
+    def _select_section(self, title: str) -> None:
+        for key, pane in self._sections.items():
+            self._nav[key].select(key == title)
+            pane.pack_forget()
+        self._sections[title].pack(fill="x")
+        self._canvas.update_idletasks()
+        self._canvas.configure(scrollregion=self._canvas.bbox("all"))
+        self._canvas.yview_moveto(0)
 
     def _build_row(
         self,
