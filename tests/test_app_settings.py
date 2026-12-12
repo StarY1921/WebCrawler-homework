@@ -554,6 +554,80 @@ class OverviewPipelineLayoutTest(unittest.TestCase):
             app._switch_view(view)
             self.assertNotRegex(app.header._section_var.get(), r"\d")
 
+    def test_overview_history_scope_and_site_switch(self):
+        from dataclasses import replace
+        from crawler.history import record_run
+
+        app = self._make_app()
+        app.config.sites["other"] = replace(app._current_site(), key="other", unique_by=[])
+        record_run(app.base_dir, kind="run", site="quotes", items=42, ok=True)
+        for i in range(24):
+            record_run(app.base_dir, kind="run", site="other", items=i, ok=True)
+        app._refresh_monitor()
+        self.assertEqual([item["items"] for item in app._trend_series()], [42])
+        app._set_trend_scope("all")
+        self.assertEqual(len(app._trend_series()), 20)
+        self.assertEqual(app._monitor_values["items"][0].get(), "42")
+        app._set_trend_scope("site")
+        app._set_metric("items", 100)
+        app.output_size_var.set("10 KB")
+        app._reload_sites(select="other")
+        self.assertEqual(app._monitor_values["items"][0].get(), "23")
+        self.assertEqual(app._trend_series()[0]["items"], 4)
+        self.assertEqual(app.output_size_var.get(), "—")
+        self.assertNotIn("items", app._metric_jobs)
+        self.assertEqual(app._monitor_captions["dups"].get(), "未设去重键")
+
+    def test_offline_shortcut_never_falls_back_to_online_site(self):
+        app = self._make_app()
+        with mock.patch.object(app, "_start") as start, mock.patch.object(app, "_toast") as toast:
+            app._quick_demo()
+        start.assert_not_called()
+        toast.assert_called_once()
+        self.assertEqual(app._selected_key(), "quotes")
+
+    def test_offline_shortcut_limits_simple_mode_and_skips_network_settings(self):
+        app = self._make_app(Settings(site="quotes", simple_mode=True, effects="off"))
+        app.bundled_dir = Path(__file__).resolve().parents[1]
+        self.addCleanup(app.shutdown)
+        self.assertTrue(app._ensure_demo_site())
+        with mock.patch.object(app, "_network_overrides") as overrides, \
+                mock.patch("crawler.ui.panels.crawl.threading.Thread") as worker:
+            app._quick_demo()
+        worker.return_value.start.assert_called_once()
+        self.assertEqual(app._limit_run, 3)
+        overrides.assert_not_called()
+
+    def test_overview_shortcuts_and_run_controls(self):
+        app = self._make_app(Settings(site="quotes", simple_mode=True, effects="off"))
+        self.assertTrue(app._quick_card.winfo_manager())
+        self.assertFalse(app.stop_btn.winfo_manager())
+        self.assertFalse(app.pause_btn.winfo_manager())
+        app._set_running(True)
+        self.assertFalse(app._quick_card.winfo_manager())
+        self.assertTrue(app.stop_btn.winfo_manager())
+        self.assertTrue(app.pause_btn.winfo_manager())
+        app._set_running(False)
+        self.assertTrue(app._quick_card.winfo_manager())
+        self.assertFalse(app.stop_btn.winfo_manager())
+        app._toggle_ui_mode()
+        self.assertFalse(app._quick_card.winfo_manager())
+        self.assertTrue(app._options_row.winfo_manager())
+
+    def test_overview_diagnosis_survives_view_change(self):
+        from crawler.crawl_diagnostics import CrawlDiagnosis
+
+        app = self._make_app()
+        app._retry_ctx = {"site": "quotes"}
+        diagnosis = CrawlDiagnosis("field_drift", "首屏字段填充率下降", "text 100% → 0%")
+        app._show_selector_diagnosis(diagnosis)
+        app._switch_view("log")
+        app._switch_view("collect")
+        self.assertTrue(app._overview_alert.winfo_manager())
+        self.assertIn("100% → 0%", app._diag_detail_var.get())
+        app._set_running(True)
+        self.assertFalse(app._overview_alert.winfo_manager())
+
     def test_monitor_cards_fall_back_to_last_run(self):
         history = [
             {"time": "2026-11-28 21:05", "site": "quotes", "items": 42,

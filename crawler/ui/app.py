@@ -168,7 +168,7 @@ _HERO_FLOW_STEPS = ("站点", "列表", "详情", "落盘")
 
 # 页面标题带：(拉丁标识, 衬线标题, 一行说明)
 _PAGE_HEADS = {
-    "collect": ("OVERVIEW", "采集概览", "本地运行 · 数据只存本机"),
+    "collect": ("WORKSPACE", "采集工作台", ""),
     "flow": ("PIPELINE", "流水线", "站点 → 列表 → 详情 → 落盘 · 点卡片编辑该环节"),
     "site": ("SOURCE", "站点配置", "字段、去重与运行历史"),
     "log": ("LOG", "运行日志", "按级别筛选、搜索与失败诊断"),
@@ -462,13 +462,12 @@ class CrawlerApp(
         self._page_kicker_var = tk.StringVar(value="")
         self._page_title_var = tk.StringVar(value="")
         self._page_sub_var = tk.StringVar(value="")
+        title_row = tk.Frame(titles, bg=BG)
+        title_row.pack(side="left")
         self._page_kicker_label = tk.Label(
-            titles, textvariable=self._page_kicker_var, font=FONT_KICKER,
+            title_row, textvariable=self._page_kicker_var, font=FONT_KICKER,
             fg=FAINT, bg=BG, anchor="w",
         )
-        self._page_kicker_label.pack(fill="x")
-        title_row = tk.Frame(titles, bg=BG)
-        title_row.pack(fill="x", pady=(2, 0))
         self._page_title_label = tk.Label(
             title_row, textvariable=self._page_title_var, font=FONT_PAGE_TITLE,
             fg=TEXT, bg=BG, anchor="w",
@@ -478,6 +477,7 @@ class CrawlerApp(
             title_row, textvariable=self._page_sub_var, font=FONT_SMALL,
             fg=MUTED, bg=BG, anchor="w",
         )
+        self._page_kicker_label.pack(side="left", padx=(14, 0), pady=(8, 0))
         self._page_sub_label.pack(side="left", padx=(16, 0), pady=(10, 0))
 
         self.status_var = tk.StringVar(value="空闲")
@@ -1020,6 +1020,7 @@ class CrawlerApp(
         simple = self._simple_mode
         self._mode_btn.configure(text="详细模式" if simple else "简单模式")
         if simple:
+            self._show_quick_card(True)
             for widget in (
                 self._site_chips, self._task_links, self._hint_links,
                 self._options_row, self._phase_box,
@@ -1030,12 +1031,11 @@ class CrawlerApp(
             self._param_hairline.pack_forget()
             if not self._smart_row.winfo_manager():
                 self._smart_row.pack(fill="x", pady=(4, 2), after=self.site_combo)
-            self._smart_example.pack(side="right")
             if self._current_site() is None:
                 self.hero_context_var.set("选站点 → 点开始抓取")
         else:
+            self._show_quick_card(False)
             self._smart_row.pack_forget()
-            self._smart_example.pack_forget()
             self._site_chips.pack(side="left", padx=(14, 0))
             self._task_links.pack(side="right")
             self._hint_links.pack(side="right")
@@ -1339,15 +1339,8 @@ class CrawlerApp(
             messagebox.showinfo("提示", "抓取进行中，请先停止。")
             return
         if not self._ensure_demo_site():
-            if key != DEMO_KEY:
-                self._toast("离线 JSON 示例不可用", WARN)
-                return
-            keys = list(self.config.sites)
-            if not keys:
-                messagebox.showwarning("没有站点", "配置里还没有可用站点。")
-                return
-            key = "quotes" if "quotes" in self.config.sites else keys[0]
-            label = key
+            self._toast("离线示例无法启动，请查看运行日志", WARN)
+            return
         self._reload_sites(select=key)
         self.limit_var.set("3")
         self.max_pages_var.set("1")
@@ -1359,18 +1352,15 @@ class CrawlerApp(
             self.delay_var.set("1.0")
         self.format_var.set("both")
         self._append(f"试跑示例：{label}，最多 3 条，1 页。")
-        self._start()
+        self._start(demo=True)
 
     def _ensure_demo_site(self) -> bool:
         """启动（或复用）本机示例服务，并把 HTML / JSON 示例挂到当前配置里。"""
-        ready = DEMO_KEY in self.config.sites and DEMO_JSON_KEY in self.config.sites
-        if ready:
-            return True
         server = self._demo_server
         if server is None:
             html = self._asset_path("demo/quotes.html")
             if html is None:
-                self._append("离线示例素材缺失，回退到配置里的示例站点。")
+                self._append("离线示例素材缺失，请检查 assets/demo/quotes.html。")
                 return False
             try:
                 server = DemoServer(html)
@@ -1627,8 +1617,6 @@ class CrawlerApp(
         for child in box.winfo_children():
             child.destroy()
         entries = list(getattr(self, "_history", []))[:3]
-        if hasattr(self, "_trend_canvas"):
-            self._refresh_monitor()
         if not entries:
             tk.Label(
                 box, text="还没有运行记录", font=FONT_SMALL, fg=FAINT, bg=CARD,
@@ -1942,13 +1930,18 @@ class CrawlerApp(
         )
         self._idle_actions.pack(fill="x", pady=(8, 0))
 
-    def _load_last_run(self) -> None:
-        if not self._history:
+    def _load_last_run(self, entry: Optional[dict] = None) -> None:
+        if self.worker is not None and self.worker.is_alive():
+            self._toast("请先停止当前任务再载入参数", WARN)
             return
-        entry = self._history[0]
+        if entry is None:
+            if not self._history:
+                return
+            entry = self._history[0]
         key = str(entry.get("site", ""))
-        if key in (DEMO_KEY, DEMO_JSON_KEY):
-            self._ensure_demo_site()
+        if key in (DEMO_KEY, DEMO_JSON_KEY) and not self._ensure_demo_site():
+            self._toast("离线示例无法启动，请查看运行日志", WARN)
+            return
         if key not in self.config.sites:
             self._toast(f"配置里已经没有站点 {key}", WARN)
             return
@@ -1956,7 +1949,7 @@ class CrawlerApp(
         site = self._current_site()
         if entry.get("max_pages") and site is not None and site.sitemap is None:
             self.max_pages_var.set(str(entry["max_pages"]))
-        if entry.get("limit"):
+        if entry.get("limit") is not None:
             self.limit_var.set(str(entry["limit"]))
         if entry.get("delay") is not None:
             self.delay_var.set(f"{float(entry['delay']):g}")
@@ -1968,10 +1961,15 @@ class CrawlerApp(
         self._append(f"已载入上一轮参数：{key}")
         self._toast(f"已载入 {key} 的上一轮参数", OK)
 
-    def _open_last_output(self) -> None:
-        if not self._history:
+    def _open_last_output(self, entry: Optional[dict] = None) -> None:
+        if entry is None:
+            if not self._history:
+                return
+            entry = self._history[0]
+        if not entry.get("output"):
+            self._toast("本轮未记录输出目录", WARN)
             return
-        path = Path(str(self._history[0].get("output", "")))
+        path = Path(str(entry["output"]))
         if not path.is_dir():
             self._toast(f"输出目录不存在：{path.name}", WARN)
             return
@@ -2327,6 +2325,10 @@ class CrawlerApp(
         ]
         if not keys:
             self.site_var.set("")
+            self._overview_site = None
+            self._hide_diagnostics()
+            self._reset_site_metrics()
+            self._refresh_monitor()
             return
 
         if select in keys:
@@ -2574,11 +2576,14 @@ class CrawlerApp(
         self._login_event.wait(timeout=600)
 
     def _on_site_selected(self) -> None:
-        if getattr(self, "_diag_selector_check", False):
-            self._hide_diagnostics()
         site = self._current_site()
         if site is None:
             return
+        if site.key != getattr(self, "_overview_site", None):
+            self._overview_site = site.key
+            self._hide_diagnostics()
+            self._reset_site_metrics()
+            self._refresh_monitor()
         # 切站点时把参数重置为配置里的默认值，避免沿用上一个站点的设置
         self.pages_spin.configure(state="disabled" if site.sitemap is not None else "normal")
         self.max_pages_var.set(str(site.page_limit))
@@ -2619,6 +2624,7 @@ class CrawlerApp(
             f"去重 {len(site.unique_by)} 键" if site.unique_by else "不去重"
         )
         self.chip_detail_var.set("详情 开" if site.detail else "详情 关")
+        self._view_results_btn.pack_forget()
         self.preview.set_columns(site.field_names)
         self.preview.set_default_name(site.key)
         self.preview.clear(
@@ -2955,7 +2961,7 @@ class CrawlerApp(
             status += " · 检查选择器"
         self._set_status(status, WARN if attention else OK)
         self.hero_context_var.set(
-            f"{title} · {stats.pages} 页 · 重复 {stats.duplicates} · "
+            f"{stats.pages} 页 · 重复 {stats.duplicates} · "
             f"失败 {stats.errors} · {stats.elapsed:.1f}s"
         )
         if stats.errors and not stopped:
@@ -3067,6 +3073,9 @@ class CrawlerApp(
             False, False, self._metric_value("pages"), self._metric_value("items")
         )
         self._record_history(stats, out_base, stopped=stopped)
+        if stats.items:
+            self._view_results_btn.pack(side="left", after=self.start_btn, padx=(12, 0))
+        self._refresh_monitor()
         self._save_settings()
         toast = f"{title} · 写入 {stats.items} 条 · {stats.elapsed:.1f}s"
         if stats.errors:
@@ -3156,6 +3165,7 @@ class CrawlerApp(
         self._sync_diag_retry_btn()
         bar.place(x=0, y=0, relwidth=1.0, height=64)
         bar.lift()
+        self._show_overview_alert()
 
     def _show_selector_diagnosis(self, diagnosis: CrawlDiagnosis) -> None:
         bar = getattr(self, "_diag_bar", None)
@@ -3172,6 +3182,7 @@ class CrawlerApp(
         self._sync_diag_retry_btn()
         bar.place(x=0, y=0, relwidth=1.0, height=64)
         bar.lift()
+        self._show_overview_alert()
 
     def _sync_diag_retry_btn(self) -> None:
         """诊断条上的「重跑失败项」按待重跑条数显示与启停。"""
@@ -3186,6 +3197,7 @@ class CrawlerApp(
         )
 
     def _hide_diagnostics(self) -> None:
+        self._overview_alert.grid_remove()
         bar = getattr(self, "_diag_bar", None)
         if bar is not None:
             try:
@@ -3220,6 +3232,14 @@ class CrawlerApp(
 
     def _set_running(self, running: bool) -> None:
         if running:
+            self._hide_diagnostics()
+            self._show_quick_card(False)
+            self._schedule_btn.pack_forget()
+            self._view_results_btn.pack_forget()
+            self._history_tools.pack_forget()
+            self._set_metric_details(True)
+            self.stop_btn.pack(side="left")
+            self.pause_btn.pack(side="left", padx=(10, 0))
             self.start_btn.configure(state="disabled", bg=ACTION_DISABLED)
             self.stop_btn.configure(state="normal")
             self.pause_btn.configure(state="normal", text="暂停")
@@ -3258,7 +3278,9 @@ class CrawlerApp(
             self.status_pulse.stop()
             self._run_band.pack_forget()
             self._task_form.pack(fill="x", before=self._task_actions)
-            self.start_btn.pack(side="left", before=self.stop_btn)
+            self.stop_btn.pack_forget()
+            self.pause_btn.pack_forget()
+            self.start_btn.pack(side="left")
             # 按当前模式恢复可见控件：简单模式不重新显示高级入口
             self._apply_ui_mode()
             try:

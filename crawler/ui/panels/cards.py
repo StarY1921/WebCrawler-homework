@@ -31,6 +31,7 @@ from ..theme import (
     FONT_SECTION,
     FONT_SMALL,
     GAP,
+    INPUT_BG,
     LIGHT_BG,
     LIGHT_INK,
     LIGHT_LINE,
@@ -70,9 +71,12 @@ class CardsMixin:
     # ------------------------------------------------------------------
 
     def _build_task_card(self, parent: tk.Frame) -> None:
-        frame = card(parent)
-        frame.grid(row=0, column=0, sticky="ew", pady=(0, GAP))
-        self._task_card = frame
+        self._task_card = tk.Frame(parent, bg=BG)
+        self._task_card.grid(row=0, column=0, sticky="ew", pady=(0, GAP))
+        self._task_card.columnconfigure(0, weight=1)
+        self._source_card = frame = card(self._task_card)
+        frame.grid(row=0, column=0, sticky="nsew")
+        self._build_quick_card()
 
         self.chip_fields_var = tk.StringVar(value="字段 —")
         self.chip_unique_var = tk.StringVar(value="去重 —")
@@ -83,7 +87,7 @@ class CardsMixin:
 
         head = tk.Frame(inner, bg=CARD)
         head.pack(fill="x")
-        section_label(head, "抓取站点", "SOURCE").pack(side="left")
+        section_label(head, "采集任务", "SOURCE").pack(side="left")
         # 站点摘要从右侧栏移到这里：切换站点时不用横向来回看
         self._site_chips = tk.Frame(head, bg=CARD)
         self._site_chips.pack(side="left", padx=(14, 0))
@@ -100,7 +104,7 @@ class CardsMixin:
         self._mode_btn = soft_button(
             head, "详细模式", self._toggle_ui_mode
         )
-        self._mode_btn.pack(side="right", padx=(0, 10))
+        self._mode_btn.pack(side="right")
         # 运行中整组链接收起，任务卡只留下状态带与停止/暂停
         self._task_links = tk.Frame(head, bg=CARD)
         self._task_links.pack(side="right")
@@ -154,38 +158,49 @@ class CardsMixin:
         # 智能搜索：一句话「B站 猫」自动选站点、填关键词并开始（仅简单模式显示）
         self.smart_var = tk.StringVar()
         self._smart_row = tk.Frame(self._task_form, bg=CARD)
-        # 标签与输入框同一行（省一行高度）；示例句放到下面的网址提示行右侧
+        # 示例仅在空白且未聚焦时显示，不写入用户输入。
         smart_field = tk.Frame(self._smart_row, bg=CARD)
         smart_field.pack(fill="x", pady=(0, 0))
         tk.Label(
-            smart_field, text="智能搜索", font=FONT_SMALL, fg=MUTED, bg=CARD
+            smart_field, text="智能搜索", font=FONT_SMALL, fg=TEXT, bg=CARD
         ).pack(side="left", padx=(0, 10))
         self.smart_entry = ttk.Entry(
             smart_field, textvariable=self.smart_var, font=FONT,
             style="Search.TEntry",
         )
         self.smart_entry.pack(side="left", fill="x", expand=True, ipady=2)
-        link_button(
-            smart_field, "粘贴网址", self._open_quick_crawl
+        soft_button(
+            smart_field, "搜索并抓取", self._smart_search
         ).pack(side="right", padx=(12, 0))
         self.smart_entry.bind("<Return>", lambda _e: self._smart_search())
 
         hint_row = tk.Frame(self._task_form, bg=CARD)
         hint_row.pack(fill="x", pady=(6, 0))
         self._hint_row = hint_row
-        self._smart_example = tk.Label(
-            hint_row, text="例：B站 猫 / 每天9点抓B站猫", font=FONT_CODE,
-            fg=FAINT, bg=CARD,
+        example = tk.Label(
+            self.smart_entry, text="例如  B站 猫", bg=INPUT_BG, fg=MUTED, font=FONT_SMALL, cursor="xterm",
         )
+
+        def update_example(*_):
+            if self.smart_var.get() or self.smart_entry.focus_get() == self.smart_entry:
+                example.place_forget()
+            else:
+                example.place(x=10, rely=0.5, anchor="w")
+
+        example.bind("<Button-1>", lambda _e: self.smart_entry.focus_set())
+        self.smart_entry.bind("<FocusIn>", update_example, add="+")
+        self.smart_entry.bind("<FocusOut>", update_example, add="+")
+        self.smart_var.trace_add("write", update_example)
+        update_example()
         self.site_hint = tk.Label(
             hint_row,
             textvariable=self.site_url_var,
             font=FONT_CODE,
-            fg=FAINT,
+            fg=MUTED, width=1,
             bg=CARD,
             anchor="w",
         )
-        self.site_hint.pack(side="left")
+        self.site_hint.pack(side="left", fill="x", expand=True)
         self._hint_links = tk.Frame(hint_row, bg=CARD)
         self._hint_links.pack(side="right")
         self.reload_btn = link_button(
@@ -326,15 +341,16 @@ class CardsMixin:
         self.start_btn = primary_button(self._task_actions, "开始抓取", self._start)
         self.start_btn.pack(side="left")
 
+        self._view_results_btn = soft_button(
+            self._task_actions, "查看结果", lambda: self._switch_view("result")
+        )
         self.stop_btn = secondary_button(self._task_actions, "停止", self._stop)
         self.stop_btn.configure(state="disabled")
-        self.stop_btn.pack(side="left", padx=(10, 0))
 
         self.pause_btn = secondary_button(
             self._task_actions, "暂停", self._toggle_pause
         )
         self.pause_btn.configure(state="disabled")
-        self.pause_btn.pack(side="left", padx=(10, 0))
 
         self._demo_btn = soft_button(
             self._task_actions, "试跑示例（3 条）", self._quick_demo
@@ -353,7 +369,7 @@ class CardsMixin:
         self.budget_var = tk.StringVar(value="")
         tk.Label(
             self._task_actions, textvariable=self.budget_var,
-            font=FONT_CODE, fg=FAINT, bg=CARD, anchor="e",
+            font=FONT_SMALL, fg=MUTED, bg=CARD, anchor="e",
         ).pack(side="right")
         self._update_budget()
 
@@ -367,6 +383,98 @@ class CardsMixin:
         hairline(phase_box).pack(fill="x", pady=(0, 4))
         self.phase_rail = PhaseRail(phase_box, bg=CARD, height=64)
         self.phase_rail.pack(fill="x")
+
+    def _show_quick_card(self, show: bool) -> None:
+        """简单模式两列与下方指标卡对齐，详细模式和运行时释放整行。"""
+        self._source_card.grid_configure(padx=(0, GAP // 3 if show else 0))
+        if show:
+            self._task_card.columnconfigure(0, weight=2, uniform="task")
+            self._task_card.columnconfigure(1, weight=1, uniform="task")
+            self._quick_card.grid(row=0, column=1, sticky="nsew", padx=(GAP - GAP // 3, 0))
+        else:
+            self._quick_card.grid_remove()
+            self._task_card.columnconfigure(0, weight=1, uniform="")
+            self._task_card.columnconfigure(1, weight=0, uniform="")
+
+    def _build_quick_card(self) -> None:
+        """简单模式的独立入口。每行是一个可用键盘操作的完整点击区。"""
+        self._quick_card = card(self._task_card)
+        body = tk.Frame(self._quick_card, bg=CARD)
+        body.pack(fill="both", expand=True, padx=CARD_X, pady=12)
+        section_label(body, "快捷开始", "QUICK START").pack(anchor="w", pady=(0, 6))
+        for index, (title, hint, action) in enumerate((
+            ("粘贴网址", "自动识别页面结构", self._open_quick_crawl),
+            ("站点库", "浏览已配置的站点", self._open_site_library),
+            ("离线试跑", "用本机示例试抓 3 条", self._quick_demo),
+        )):
+            if index:
+                hairline(body).pack(fill="x")
+            self._quick_action(body, index, title, hint, action)
+
+    @staticmethod
+    def _quick_action(parent, index, title, hint, action) -> None:
+        row = tk.Canvas(
+            parent, bg=CARD, width=220, height=54, highlightthickness=1,
+            highlightbackground=CARD, highlightcolor=ACCENT, bd=0,
+            cursor="hand2", takefocus=True,
+        )
+        row.pack(fill="both", expand=True)
+        circle = row.create_oval(2, 7, 36, 41, fill=CARD_2, outline=BORDER)
+        if index == 0:
+            row.create_oval(11, 16, 27, 32, outline=MUTED)
+            row.create_oval(16, 16, 22, 32, outline=MUTED)
+            row.create_line(11, 24, 27, 24, fill=MUTED)
+        elif index == 1:
+            for x in (11, 20):
+                for y in (16, 25):
+                    row.create_rectangle(x, y, x + 6, y + 6, outline=MUTED)
+        else:
+            row.create_polygon(14, 16, 26, 24, 14, 32, fill="", outline=MUTED, width=2)
+        row.create_text(52, 13, text=title, font=FONT_BOLD, anchor="w", fill=TEXT)
+        row.create_text(52, 36, text=hint, font=FONT_SMALL, anchor="w", fill=MUTED)
+        arrow = row.create_line(0, 0, 1, 1, fill=MUTED, width=2)
+
+        def align(event):
+            row.move("all", 0, event.height // 2 - row.coords(circle)[1] - 17)
+            x, y = event.width - 12, event.height // 2
+            row.coords(arrow, x - 4, y - 5, x + 1, y, x - 4, y + 5)
+
+        def highlight(active):
+            row.configure(bg=CARD_2 if active else CARD)
+            row.itemconfigure(arrow, fill=ACCENT if active else MUTED)
+
+        row.bind("<Configure>", align)
+        row.bind("<Enter>", lambda _e: highlight(True))
+        row.bind("<Leave>", lambda _e: highlight(False))
+        def activate(event):
+            if event.type != tk.EventType.ButtonRelease or (
+                0 <= event.x < row.winfo_width() and 0 <= event.y < row.winfo_height()
+            ):
+                action()
+            return "break"
+
+        for event in ("<ButtonRelease-1>", "<Return>", "<space>"):
+            row.bind(event, activate)
+
+    def _build_overview_alert(self) -> None:
+        alert = self._overview_alert = tk.Frame(self._task_card, bg=ERROR_BG)
+        tk.Frame(alert, width=3, bg=ERROR).pack(side="left", fill="y")
+        tk.Label(
+            alert, textvariable=self._diag_title_var, font=FONT_BOLD, fg=ERROR, bg=ERROR_BG,
+        ).pack(side="left", padx=12, pady=8)
+        link_button(alert, "查看日志", lambda: self._switch_view("log")).pack(side="right", padx=12)
+        self._overview_check = link_button(alert, "检查选择器", self._open_diagnostic_url)
+        tk.Label(
+            alert, textvariable=self._diag_detail_var, font=FONT_SMALL,
+            fg=TEXT, bg=ERROR_BG, anchor="w", width=1,
+        ).pack(side="left", fill="x", expand=True)
+
+    def _show_overview_alert(self) -> None:
+        if self._diag_selector_check:
+            self._overview_check.pack(side="right", padx=6)
+        else:
+            self._overview_check.pack_forget()
+        self._overview_alert.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(10, 0))
 
     def _build_log_card(self, parent: tk.Frame) -> None:
         # 日志卡改成和其它区块一致的白色/石墨面板，只让正文区保持深色控制台
@@ -479,6 +587,7 @@ class CardsMixin:
             fg=TEXT, bg=ERROR_BG, anchor="w", justify="left",
             wraplength=600,
         ).pack(fill="x", pady=(3, 0))
+        self._build_overview_alert()
         self._diag_bar.place_forget()
         self._diag_url = ""
 

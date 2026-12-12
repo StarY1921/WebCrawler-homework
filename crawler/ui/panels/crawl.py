@@ -342,7 +342,7 @@ class CrawlFlowMixin:
         self._append(f"一句话任务：现在抓一次（{key}，{pages} 页）")
         self._start()
 
-    def _start(self, from_queue: bool = False) -> None:
+    def _start(self, from_queue: bool = False, *, demo: bool = False) -> None:
         # 一句话任务的页数只生效一次；没跑成也不能留到下一轮简单模式。
         once_pages = getattr(self, "_once_max_pages", None)
         self._once_max_pages = None
@@ -365,7 +365,7 @@ class CrawlFlowMixin:
             # 简单模式不读隐藏的参数框：直接用站点配置里的页数 / 间隔，
             # 条数不限、详情顺序抓取，输出 CSV+JSONL，开启自动去重时再加 SQLite。
             max_pages = site.page_limit if once_pages is None else int(once_pages)
-            limit = 0
+            limit = 3 if demo else 0
             delay = site.delay
             concurrency = 1
         else:
@@ -464,7 +464,7 @@ class CrawlFlowMixin:
             )
         else:
             self._append(f"输出前缀：{out_base}")
-        overrides = self._network_overrides()
+        overrides = {} if demo else self._network_overrides()
         proxies = overrides.get("proxies") or ([overrides["proxy"]] if overrides.get("proxy") else [])
         if len(proxies) > 1:
             self._append(f"网络：代理池 {len(proxies)} 个，按请求轮换")
@@ -476,7 +476,7 @@ class CrawlFlowMixin:
 
         if site.needs_keyword:
             self._append(f"关键词：{keyword}（网址里的 {{keyword}} 已替换）")
-        storage_state = self._forced_state or self._login_state_for(site)
+        storage_state = None if demo else self._forced_state or self._login_state_for(site)
         self._forced_state = None
         expand_var = getattr(self, "expand_var", None)
         expand = bool(expand_var and expand_var.get() and site.needs_keyword and not site.fixtures)

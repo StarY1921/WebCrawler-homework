@@ -168,7 +168,7 @@ def main() -> int:
         base_dir = Path(tempfile.mkdtemp(prefix="crawler-capture-"))
 
     root = tk.Tk()
-    app = CrawlerApp(root, base_dir, config_path, config, settings=settings)
+    app = CrawlerApp(root, base_dir, config_path, config, bundled_dir=ROOT, settings=settings)
     # 截图不该覆盖用户真实的设置文件
     app._save_settings = lambda: None  # type: ignore[method-assign]
 

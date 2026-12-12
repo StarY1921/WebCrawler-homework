@@ -52,7 +52,7 @@ BORDER_SOFT = "#222226"  # 静态面板边界
 DIVIDER = "#1E1E22"      # 卡片内部的发丝分隔
 TEXT = "#F4F4F5"        # 柔白主文字
 MUTED = "#9BA0AB"       # 次要文字：略带冷灰蓝
-FAINT = "#6E6E76"       # 最弱的辅助文字（小字号仍保持可读）
+FAINT = "#85858F"       # 最弱的辅助文字（小字号仍保持可读）
 
 ACCENT = "#D9F24B"      # 酸柠檬：只给主操作、当前、运行中、焦点、选中
 ACCENT_HOVER = "#E9FF73"
@@ -111,14 +111,14 @@ PREVIEW_SELECT_FG = "#E9FF73"
 PREVIEW_FLASH = "#222416"   # 新写入的一行短暂点亮
 
 # 概览趋势图与流水线画布：实底、无模糊，只比卡片底高半档
-TREND_FILL = "#19191C"      # 趋势折线下的面积
+TREND_FILL = "#202319"      # 趋势折线下的面积
 FLOW_DOT = "#2A2A30"        # 流水线画布的点阵
 
 # 页面底板装饰（backdrop.py）：全部落在 BG 之上半档，避免压到正文对比度
-BACKDROP_DOT = "#222228"    # 页边距与卡片缝隙里的点阵
-BACKDROP_LINE = "#1C1C22"   # 刻度、轨道环
+BACKDROP_DOT = "#151519"    # 页边距与卡片缝隙里的点阵
+BACKDROP_LINE = "#15151A"   # 刻度、轨道环
 BACKDROP_STAR = "#3C3C46"   # 稀疏亮星
-BACKDROP_GLOW = "#262916"   # 光晕最亮处（柠檬暗底，仍比正文暗得多）
+BACKDROP_GLOW = "#15170F"   # 光晕最亮处（柠檬暗底，仍比正文暗得多）
 
 # 「冷钢灰」变体：降低柠檬饱和度，纸面板更偏冷灰。
 _STEEL = {

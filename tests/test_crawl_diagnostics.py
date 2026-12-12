@@ -98,7 +98,7 @@ class CrawlDiagnosticsTest(unittest.TestCase):
             _diag_bar=Mock(), _current_site=lambda: self.site,
             _retry_ctx={"site": self.site.key}, _diag_title_var=Mock(),
             _diag_detail_var=Mock(), _diag_open_btn=Mock(),
-            _sync_diag_retry_btn=Mock(), _validate_selectors=Mock(),
+            _sync_diag_retry_btn=Mock(), _validate_selectors=Mock(), _show_overview_alert=Mock(),
         )
         diagnosis = CrawlDiagnosis("field_drift", "首屏字段填充率下降", "title 100% → 0%")
         CrawlerApp._show_selector_diagnosis(host, diagnosis)
