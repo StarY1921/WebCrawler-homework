@@ -35,8 +35,8 @@ _FORMAT = re.compile(
 )
 
 
-def make_plan(text: str, sites: dict[str, SiteConfig], *,
-              resolve: Callable[[str, dict], SmartQuery] = parse_smart_query) -> CollectionPlan:
+def parse_options(text: str) -> tuple[str, dict[str, int], str]:
+    """从需求中提取数量与输出格式，网址必须由调用方提前分离。"""
     text = unicodedata.normalize("NFKC", text).strip()
     if not text or len(text) > 500:
         raise ValueError("请用 500 字以内描述站点、关键词与数量。")
@@ -56,6 +56,12 @@ def make_plan(text: str, sites: dict[str, SiteConfig], *,
         raise ValueError("请选择一种输出格式。")
     fmt = formats[0].lower() if formats else "both"
     prompt = _SIZE.sub(" ", _FORMAT.sub(" ", text)).strip(" ,。.")
+    return prompt, limits, "xlsx" if fmt == "excel" else fmt
+
+
+def make_plan(text: str, sites: dict[str, SiteConfig], *,
+              resolve: Callable[[str, dict], SmartQuery] = parse_smart_query) -> CollectionPlan:
+    prompt, limits, fmt = parse_options(text)
     if not prompt:
         raise ValueError("请写明要采集的站点。")
     query = resolve(prompt, sites)
@@ -75,7 +81,7 @@ def make_plan(text: str, sites: dict[str, SiteConfig], *,
     if site.sitemap and "页数" in limits and limits["页数"] != site.page_limit:
         raise ValueError(f"Sitemap 使用配置中的 {site.page_limit} 个网址上限，请改用条数限制。")
     return CollectionPlan(site, keyword, limits.get("页数", site.page_limit),
-                          limits.get("条数", 0), "xlsx" if fmt == "excel" else fmt)
+                          limits.get("条数", 0), fmt)
 
 
 def preview_plan(plan: CollectionPlan, stop: Optional[Callable[[], bool]] = None,

@@ -167,7 +167,10 @@ class Tween:
 
     def _tick(self) -> None:
         self._job = None
-        if not self.widget.winfo_exists():
+        try:
+            if not self.widget.winfo_exists():
+                return
+        except tk.TclError:
             return
         elapsed = (time.perf_counter() - self._start_at) * 1000
         raw = clamp(elapsed / self.duration)
@@ -180,7 +183,10 @@ class Tween:
                 self.on_done()
             return
         remaining = math.ceil(self.duration - elapsed)
-        self._job = self.widget.after(min(self.frame_ms, remaining), self._tick)
+        try:
+            self._job = self.widget.after(min(self.frame_ms, remaining), self._tick)
+        except tk.TclError:
+            self._job = None
 
 
 def animate(

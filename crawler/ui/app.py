@@ -3546,7 +3546,7 @@ def main(
         _close_splash()
         root.withdraw()
         root.after(500, root.destroy)
-    elif REDUCED_MOTION:
+    elif REDUCED_MOTION or not effects.enabled("simple"):
         _close_splash()
         try:
             root.attributes("-alpha", 1.0)

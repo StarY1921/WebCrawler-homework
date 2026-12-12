@@ -77,14 +77,14 @@ Remove-Item -Recurse -Force build, $outDir -ErrorAction SilentlyContinue
 
 Write-Host "打包统一入口（图形 + --cli 命令行）..."
 
-# 主题素材（图标 / 启动画面）由 design/source 在本地生成，不进仓库；
+# 解压阶段使用与 Tk 启动动画相同的首帧。主题图标可能只在本机存在。
 # CI 或别人的机器上没有，就退回仓库内的图标、跳过启动画面，别让打包直接失败。
 $iconPath = "assets\theme\app.ico"
 if (-not (Test-Path $iconPath) -and (Test-Path "assets\app.ico")) {
     $iconPath = "assets\app.ico"
     Write-Host "  未找到主题图标，改用 assets\app.ico"
 }
-$splashPath = "assets\theme\splash.png"
+$splashPath = "assets\startup.png"
 
 $pyInstallerArgs = @(
     "--noconfirm", "--clean", "--onefile", "--console", "--hide-console", "hide-early",

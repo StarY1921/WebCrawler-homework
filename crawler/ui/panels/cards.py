@@ -495,9 +495,13 @@ class CardsMixin:
         return (self._check_running or self._smart_busy or self._queue_active
                 or (self.worker is not None and self.worker.is_alive()))
 
-    def _apply_collection_plan(self, plan):
-        if self._assistant_busy() or self.config.sites.get(plan.site.key) != plan.site:
+    def _apply_collection_plan(self, plan, *, temporary=False):
+        current = self.config.sites.get(plan.site.key)
+        if self._assistant_busy() or (current is not None if temporary else current != plan.site):
             raise ValueError("任务状态或站点配置已变化，请重新生成方案。")
+        if temporary:
+            self.config.sites[plan.site.key] = plan.site
+            self._append(f"临时站点 {plan.site.key} · 仅本次会话有效，规则来自助手首屏试跑。")
         self._switch_view("collect")
         self._reload_sites(select=plan.site.key)
         self._simple_mode = False

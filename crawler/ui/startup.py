@@ -1,208 +1,168 @@
-"""启动动画：在 PyInstaller 静态启动画面之后接一段轻量的加载动效。
-
-参考 Lottie 的 loading 动画做法：只动一个进度轨道和三个节奏点，
-用缓入缓出曲线、短时长、低元素数量，不靠大面积扫光或复杂粒子。
-静态 splash 先覆盖单文件解压阶段，Tk 启动屏再承接最后的界面装配，
-随后与主窗口做一次很短的交叉淡入。
-"""
-
+"""原生启动场景。构建时的首帧和 Tk 动效共享同一套坐标与字形。"""
 from __future__ import annotations
 
+import math
 import tkinter as tk
 from pathlib import Path
 from typing import Optional
 
-from .motion import REDUCED_MOTION, Tween, ease_in_out
-from .theme import (
-    ACCENT,
-    ACCENT_DIM,
-    BG,
-    BORDER_SOFT,
-    DIVIDER,
-    FAINT,
-    FONT_CODE,
-    FONT_TITLE,
-    MUTED,
-    TEXT,
-    asset_path,
-)
+from .motion import REDUCED_MOTION, Tween, clamp, color, ease_in_out
 
-# 和 assets/theme/splash.png 保持一致，动画才有连续感
-WIDTH = 620
-HEIGHT = 360
-_TRACK_X1 = 44
-_TRACK_X2 = 500
-_TRACK_Y = 187
-_STAGES = (
-    (0.00, "LOADING LOCAL NODE"),
-    (0.34, "PREPARING COLLECTION PANEL"),
-    (0.68, "CHECKING LOCAL ASSETS"),
-    (0.92, "READY"),
-)
+WIDTH, HEIGHT = 760, 412
+# 固定品牌色，与解压阶段的静态首帧保持一致，不受界面字号缩放影响。
+_INK = "#101213"
+_PANEL = "#191c1e"
+_LINE = "#393e40"
+_WHITE = "#f1f2ed"
+_LIME = "#e2fc45"
+_LIGHT = "#a4acaf"
+_MONO = ("Consolas", -12)
+_DISPLAY = ("Arial Black", -55)
+_STEPS = ("启动采集工作台", "准备界面", "即将就绪", "工作台已就绪")
+
+
+def _terrain() -> list[list[float]]:
+    """等距投影采样。相邻行的峰线来自同一高度场，近处遮住远处。"""
+    lines = []
+    for row in range(49):
+        v = row / 48
+        line = []
+        for col in range(73):
+            u = col / 72
+            # 三个峰以低幅起伏相连，边缘逐渐归零。
+            z = (117 * math.exp(-((u - .54) ** 2 * 26 + (v - .44) ** 2 * 19))
+                 + 65 * math.exp(-((u - .21) ** 2 * 55 + (v - .7) ** 2 * 43))
+                 + 80 * math.exp(-((u - .86) ** 2 * 51 + (v - .22) ** 2 * 34)))
+            z += (math.sin(22 * u + 11 * v) * 8 + math.cos(36 * u - 14 * v) * 5
+                  + math.sin(55 * u + 26 * v) * 2) * math.sin(math.pi * v) * math.sin(math.pi * u)
+            line.extend((544 + (u - v) * 178, 154 + (u + v) * 81 - z))
+        lines.append(line)
+    return lines
 
 
 class StartupScreen(tk.Toplevel):
-    """无边框加载屏；动画结束后把主窗口淡入并自毁。"""
+    """进度只表示过渡动画。点击或 Esc 可立即进入已装配的主窗口。"""
 
-    def __init__(
-        self,
-        master: tk.Misc,
-        base_dir: Path,
-        bundled_dir: Optional[Path],
-        duration: int = 620,
-    ) -> None:
+    def __init__(self, master: tk.Misc, base_dir: Path, bundled_dir: Optional[Path],
+                 duration: int = 850) -> None:
         super().__init__(master)
         self.withdraw()
         self.overrideredirect(True)
-        self.configure(bg=BG)
+        self.configure(bg=_INK)
         self.attributes("-topmost", True)
-        self._duration = max(260, int(duration))
-        self._progress_tween: Optional[Tween] = None
-        self._fade_tween: Optional[Tween] = None
-        self._blink_job: Optional[str] = None
-        self._finish_job: Optional[str] = None
-        self._dot_phase = 0
-        self._stage = -1
+        self._duration = max(0, duration)
+        self._progress_tween = self._fade_tween = self._finish_job = None
         self._finished = False
-
-        screen_w = self.winfo_screenwidth()
-        screen_h = self.winfo_screenheight()
-        x = max(0, (screen_w - WIDTH) // 2)
-        y = max(0, (screen_h - HEIGHT) // 2)
+        x = max(0, (self.winfo_screenwidth() - WIDTH) // 2)
+        y = max(0, (self.winfo_screenheight() - HEIGHT) // 2)
         self.geometry(f"{WIDTH}x{HEIGHT}+{x}+{y}")
-
-        self._canvas = tk.Canvas(
-            self, width=WIDTH, height=HEIGHT, bg=BG,
-            highlightthickness=0, bd=0,
-        )
+        self._canvas = tk.Canvas(self, width=WIDTH, height=HEIGHT, bg=_INK, highlightthickness=0, bd=0)
         self._canvas.pack(fill="both", expand=True)
-        photo = self._load_splash(base_dir, bundled_dir)
-        if photo is not None:
-            self._photo = photo
-            self._canvas.create_image(0, 0, anchor="nw", image=photo)
-        else:
-            self._canvas.create_text(
-                44, 88, anchor="w", text="网页爬虫",
-                font=FONT_TITLE, fill=TEXT,
-            )
+        self._draw()
+        self._on_progress(0)
+        self.bind("<Escape>", lambda _: self._finish())
+        self.bind("<Button-1>", lambda _: self._finish())
 
-        # 覆盖静态 splash 的进度线，改成一小段会移动的加载器
-        self._track = self._canvas.create_rectangle(
-            _TRACK_X1, _TRACK_Y - 2, _TRACK_X2, _TRACK_Y + 2,
-            fill=DIVIDER, outline="",
-        )
-        self._trail = self._canvas.create_rectangle(
-            _TRACK_X1, _TRACK_Y - 1, _TRACK_X1 + 1, _TRACK_Y + 1,
-            fill=ACCENT_DIM, outline="",
-        )
-        self._fill = self._canvas.create_rectangle(
-            _TRACK_X1, _TRACK_Y - 2, _TRACK_X1 + 1, _TRACK_Y + 2,
-            fill=ACCENT, outline="",
-        )
-        self._cap = self._canvas.create_rectangle(
-            _TRACK_X1, _TRACK_Y - 4, _TRACK_X1 + 4, _TRACK_Y + 4,
-            fill=ACCENT, outline="",
-        )
-        self._status = self._canvas.create_text(
-            44, 258, anchor="w", text=_STAGES[0][1],
-            font=FONT_CODE, fill=MUTED,
-        )
-        self._dots = [
-            self._canvas.create_rectangle(
-                482 + index * 9, 256, 486 + index * 9, 260,
-                fill=FAINT, outline="",
-            )
-            for index in range(3)
-        ]
+    def _draw(self):
+        c = self._canvas
 
-        self.bind("<Escape>", lambda _event: self._finish())
-        self.bind("<Button-1>", lambda _event: self._finish())
+        def label(x, y, text, fill=_LIGHT, font=_MONO, anchor="w"):
+            return c.create_text(x, y, text=text, fill=fill, font=font, anchor=anchor)
 
-    # ------------------------------------------------------------------
-
-    def _load_splash(
-        self, base_dir: Path, bundled_dir: Optional[Path]
-    ) -> Optional[tk.PhotoImage]:
-        path = asset_path(base_dir, bundled_dir, "theme/splash.png")
-        if path is None:
-            return None
-        try:
-            return tk.PhotoImage(file=str(path))
-        except tk.TclError:
-            return None
+        # 台标、坐标线和标尺。
+        for i in range(3):
+            x = 33 + i * 10
+            c.create_polygon(x, 44, x + 8, 26, x + 15, 26, x + 7, 44, fill=_LIME)
+        label(82, 35, "DATA COLLECTION", _WHITE, ("Consolas", -14, "bold"))
+        c.create_line(219, 35, 570, 35, fill=_LINE)
+        label(728, 35, "LOCAL   /   NODE 01", _WHITE, anchor="e")
+        for x in range(367, 731, 22):
+            for y in range(64, 330, 22):
+                c.create_line(x, y, x + 1, y, fill="#44494a")
+        for x, y in ((368, 64), (720, 64), (368, 328), (720, 328)):
+            c.create_line(x - 5, y, x + 5, y, fill=_LIGHT)
+            c.create_line(x, y - 5, x, y + 5, fill=_LIGHT)
+        for i in range(15):
+            x = 34 + i * 5
+            c.create_line(x, 91, x + 4, 84, fill=_LINE, width=2)
+        label(30, 130, "WEB", _WHITE, _DISPLAY)
+        label(30, 192, "CRAWLER", _WHITE, _DISPLAY)
+        c.create_rectangle(35, 242, 40, 264, fill=_LIME, outline="")
+        label(54, 253, "网页采集工作台", _WHITE, ("Microsoft YaHei UI", -19, "bold"))
+        label(34, 319, "WC    /    COLLECTION SYSTEM", _LIGHT)
+        # 将地形轮廓保留在画布上。每帧只更新扫过的切片。
+        terrain = _terrain()
+        for offset in (15, 8):
+            c.create_line(366, 235 + offset, 544, 316 + offset, 722, 235 + offset,
+                          fill=_LINE if offset == 15 else "#545a58")
+        c.create_polygon(366, 235, 544, 154, 722, 235, 544, 316, fill="#282b2d")
+        self._slices = []
+        for i, line in enumerate(terrain):
+            shade = color("#2a2e2f", _INK, i / 48)
+            edge = color("#505956", "#98a09c", math.sin(i / 48 * math.pi))
+            c.create_polygon(*line, 544, 316, 366, 235, fill=shade, outline="")
+            item = c.create_line(*line, fill=edge, tags="scan")
+            self._slices.append((item, edge))
+        c.create_line(366, 235, 544, 316, 722, 235, fill="#838d88")
+        for x, y in ((366, 235), (544, 316), (722, 235)):
+            c.create_rectangle(x - 2, y - 2, x + 2, y + 2, fill=_LIME, outline="")
+        self._hot = set()
+        pos = min((y, x) for line in terrain for x, y in zip(line[::2], line[1::2]))
+        self._peak = (pos[1], pos[0])
+        x, y = self._peak
+        c.create_line(x, y - 28, x, y - 4, fill=_LIME, dash=(2, 3))
+        c.create_line(x + 8, y - 30, x + 41, y - 30, fill=_LIME)
+        label(x + 48, y - 30, "S_01", _LIME)
+        c.create_polygon(x, y - 38, x + 8, y - 30, x, y - 22, x - 8, y - 30, fill=_LIME)
+        self._ping = c.create_oval(0, 0, 1, 1, outline=_LIME)
+        c.create_oval(x - 3, y - 3, x + 3, y + 3, fill=_LIME, outline="")
+        # 底栏的刻度对应动效时间，避免伪造实际网络或采集进度。
+        c.create_rectangle(0, 350, WIDTH, HEIGHT, fill=_PANEL, outline="")
+        c.create_line(0, 350, WIDTH, 350, fill=_LINE)
+        self._status = label(34, 380, _STEPS[0], _WHITE, ("Microsoft YaHei UI", -14))
+        self._ticks = []
+        for i in range(66):
+            x = 178 + 7 * i
+            self._ticks.append(c.create_rectangle(x, 374, x + 4, 387, fill=_LINE, outline=""))
+        self._reading = label(726, 381, "000", _LIME, ("Consolas", -23, "bold"), "e")
+        c.create_rectangle(0, 0, WIDTH - 1, HEIGHT - 1, outline=_LINE)
+        self._level = 0
 
     def show(self) -> None:
-        """由主入口在关闭 PyInstaller splash 前后调用。"""
         self.deiconify()
         self.lift()
         self.update_idletasks()
-        self._blink()
-        self._progress_tween = Tween(
-            self, self._duration, self._on_progress,
-            ease=ease_in_out, on_done=self._on_progress_done,
-        )
+        self.focus_set()
+        self._progress_tween = Tween(self, self._duration, self._on_progress,
+                                     ease=ease_in_out, on_done=self._on_progress_done, frame_ms=15)
         self._progress_tween.start()
 
     def _on_progress(self, t: float) -> None:
-        x = _TRACK_X1 + (_TRACK_X2 - _TRACK_X1) * max(0.0, min(1.0, t))
-        try:
-            self._canvas.coords(
-                self._fill, _TRACK_X1, _TRACK_Y - 2, x, _TRACK_Y + 2
-            )
-            self._canvas.coords(
-                self._trail, max(_TRACK_X1, x - 22), _TRACK_Y - 1,
-                max(_TRACK_X1 + 1, x), _TRACK_Y + 1,
-            )
-            self._canvas.coords(
-                self._cap, min(x, _TRACK_X2 - 4), _TRACK_Y - 4,
-                min(x + 4, _TRACK_X2), _TRACK_Y + 4,
-            )
-        except tk.TclError:
-            return
-        stage = max(index for index, item in enumerate(_STAGES) if t >= item[0])
-        if stage != self._stage:
-            self._stage = stage
-            try:
-                self._canvas.itemconfigure(
-                    self._status, text=_STAGES[stage][1]
-                )
-            except tk.TclError:
-                pass
-
-    def _on_progress_done(self) -> None:
-        self._on_progress(1.0)
-        self._stop_blink()
-        self._set_dots(True)
-        try:
-            self._canvas.itemconfigure(self._status, text="READY", fill=ACCENT)
-        except tk.TclError:
-            pass
-        self._finish_job = self.after(90, self._fade_to_main)
-
-    def _blink(self) -> None:
         if self._finished:
             return
-        self._dot_phase = (self._dot_phase + 1) % 3
-        self._set_dots(False)
-        self._blink_job = self.after(90, self._blink)
+        t = clamp(t)
+        c = self._canvas
+        cut = round(14 + t * 31)
+        hot = set(range(cut - 4, cut + 3))
+        for i in self._hot | hot:
+            item, edge = self._slices[i]
+            intensity = 1 - abs(cut - i) / 5 if i in hot else 0
+            c.itemconfigure(item, fill=color(edge, _LIME, intensity), width=2 if i == cut else 1)
+        self._hot = hot
+        x, y = self._peak
+        pulse = (t * 2) % 1
+        radius = 8 + pulse * 40
+        c.coords(self._ping, x - radius, y - radius * .45, x + radius, y + radius * .45)
+        c.itemconfigure(self._ping, outline=color(_LIME, _INK, pulse))
+        count = round(t * len(self._ticks))
+        for i in range(min(count, self._level), max(count, self._level)):
+            c.itemconfigure(self._ticks[i], fill=_LIME if i < count else _LINE)
+        self._level = count
+        c.itemconfigure(self._reading, text=f"{round(t * 100):03}%")
+        c.itemconfigure(self._status, text=_STEPS[min(3, int(t * 3.15))])
 
-    def _set_dots(self, all_on: bool) -> None:
-        for index, dot in enumerate(self._dots):
-            on = all_on or index <= self._dot_phase
-            try:
-                self._canvas.itemconfigure(
-                    dot, fill=ACCENT if on else BORDER_SOFT
-                )
-            except tk.TclError:
-                return
-
-    def _stop_blink(self) -> None:
-        if self._blink_job is not None:
-            try:
-                self.after_cancel(self._blink_job)
-            except tk.TclError:
-                pass
-            self._blink_job = None
+    def _on_progress_done(self) -> None:
+        self._finish_job = self.after(45, self._fade_to_main)
 
     def _fade_to_main(self) -> None:
         self._finish_job = None
@@ -223,7 +183,7 @@ class StartupScreen(tk.Toplevel):
             self._finish()
             return
         self._fade_tween = Tween(
-            self, 240, self._on_fade, ease=ease_in_out, on_done=self._finish,
+            self, 180, self._on_fade, ease=ease_in_out, on_done=self._finish,
         )
         self._fade_tween.start()
 
@@ -239,16 +199,6 @@ class StartupScreen(tk.Toplevel):
         if self._finished:
             return
         self._finished = True
-        self._stop_blink()
-        if self._finish_job is not None:
-            try:
-                self.after_cancel(self._finish_job)
-            except tk.TclError:
-                pass
-            self._finish_job = None
-        for tween in (self._progress_tween, self._fade_tween):
-            if tween is not None:
-                tween.cancel()
         master = self.master
         try:
             master.deiconify()
@@ -263,5 +213,13 @@ class StartupScreen(tk.Toplevel):
 
     def destroy(self) -> None:
         self._finished = True
-        self._stop_blink()
+        if self._finish_job is not None:
+            try:
+                self.after_cancel(self._finish_job)
+            except tk.TclError:
+                pass
+            self._finish_job = None
+        for tween in (self._progress_tween, self._fade_tween):
+            if tween is not None:
+                tween.cancel()
         super().destroy()

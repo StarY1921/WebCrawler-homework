@@ -146,14 +146,9 @@ def verify_repair(review: QualityReview, name: str | None, selector: str) -> Rep
                   tuple(_preview(v) for v in added[:MAX_EXAMPLES]))
 
 
-def suggest_repair(review: QualityReview, name: str | None, client) -> str:
-    """只向模型提供标签、受限的类名和目标字段名。候选仍需本地回放。"""
-    from .llm_client.schemas import object_schema
-
-    reason = review.disabled_reason(name)
-    if reason:
-        raise ValueError(reason)
-    soup = make_soup(review.html)
+def structure_outline(html: str) -> str:
+    """仅发送标签和受限类名，排除链接、属性值与网页正文。"""
+    soup = make_soup(html)
     nodes = []
     for node in soup.find_all(True, limit=500):
         if node.name in ("script", "style", "input", "meta", "link", "noscript"):
@@ -161,9 +156,19 @@ def suggest_repair(review: QualityReview, name: str | None, client) -> str:
         classes = [c for c in node.get("class", []) if re.fullmatch(r"[a-zA-Z_-][\w-]{0,35}", c)]
         depth = min(12, sum(1 for _ in node.parents))
         nodes.append("  " * depth + node.name + "".join("." + c for c in classes[:4]))
+    return "\n".join(nodes)[:10000]
+
+
+def suggest_repair(review: QualityReview, name: str | None, client) -> str:
+    """只向模型提供标签、受限的类名和目标字段名。候选仍需本地回放。"""
+    from .llm_client.schemas import object_schema
+
+    reason = review.disabled_reason(name)
+    if reason:
+        raise ValueError(reason)
     # 通用的整站建议会翻译字段名。这里只请求一个选择器，保持字段与清洗规则不变。
     task = "找出相对单个列表项的字段 CSS 选择器" if name is not None else "找出重复列表项的容器 CSS 选择器"
-    data = {"field": name, "outline": "\n".join(nodes)[:10000]}
+    data = {"field": name, "outline": structure_outline(review.html)}
     result = client.structured(
         [
             {"role": "system", "content": (

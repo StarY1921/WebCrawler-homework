@@ -396,6 +396,47 @@ class OverviewPipelineLayoutTest(unittest.TestCase):
         )
         return app
 
+    def test_url_assistant_replays_and_applies_only_when_requested(self):
+        from crawler.ui.assistant_dialog import AssistantDialog
+        from crawler.offline_demo import DemoServer
+        app = self._make_app()
+        page = app.base_dir / "news.html"
+        page.write_text("".join(f'<article><h2>标题 {i}</h2><a href="/{i}">查看</a></article>'
+                                for i in range(5)), encoding="utf8")
+        server = DemoServer(page)
+        self.addCleanup(server.close)
+        original = app.config_path.read_bytes()
+        before = set(app.config.sites)
+        dialog = AssistantDialog(app)
+        dialog.address.set(server.url)
+        dialog.prompt.set("标题和链接，抓 4 条")
+        dialog.generate()
+        end = time.monotonic() + 5
+        while dialog.job and time.monotonic() < end:
+            app.root.update()
+            time.sleep(.01)
+        self.assertEqual(len(dialog.table.get_children()), 3, dialog.note["text"])
+        key = dialog.plan.site.key
+        self.assertEqual(set(app.config.sites), before)
+        with mock.patch.object(app, "_start") as start:
+            dialog._apply()
+            start.assert_not_called()
+        self.assertEqual(app._selected_key(), key)
+        self.assertEqual(app.limit_var.get(), "4")
+        self.assertEqual(app.config_path.read_bytes(), original)
+
+    def test_startup_scene_can_be_skipped_and_jobs_stop(self):
+        from crawler.ui.startup import StartupScreen
+        app = self._make_app()
+        splash = StartupScreen(app.root, app.base_dir, None)
+        splash.show()
+        splash._on_progress(.55)
+        self.assertTrue(splash._canvas.find_withtag("scan"))
+        splash._finish()
+        self.assertFalse(splash.winfo_exists())
+        self.assertEqual(float(app.root.attributes("-alpha")), 1.0)
+        splash._finish()
+
     def test_process_map_and_rules_are_switchable(self):
         app = self._make_app()
         app._switch_view("flow")

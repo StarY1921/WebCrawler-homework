@@ -7,18 +7,18 @@
 from __future__ import annotations
 
 import queue
-import re
-import tempfile
 import threading
 import tkinter as tk
-from pathlib import Path
 from tkinter import messagebox, ttk
-from typing import Any, Callable, Dict, Optional, Sequence
-from urllib.parse import urlparse
+from typing import Any, Callable, Dict, Optional
 
 from ..autodetect import Candidate, DetectionResult, detect_from_url
-from ..config import SiteConfig, load_config
-from .editor import AutoDetectDialog, write_yaml_doc
+from ..quick_site import (
+    build_site_dict as build_site_dict,
+    make_quick_key as make_quick_key,
+    site_config_from_dict as site_config_from_dict,
+)
+from .editor import AutoDetectDialog
 from .motion import animate_window
 from .theme import (
     ACCENT,
@@ -43,8 +43,6 @@ from .widgets import (
     section_label,
 )
 
-_KEY_RE = re.compile(r"[^a-z0-9]+")
-
 
 def normalize_url(raw: str) -> str:
     """只接受 http/https；返回去空白后的地址，空串表示不合法。"""
@@ -52,75 +50,6 @@ def normalize_url(raw: str) -> str:
     if not text.lower().startswith(("http://", "https://")):
         return ""
     return text
-
-
-def make_quick_key(host: str, existing: Sequence[str]) -> str:
-    """由域名生成合法站点 key，冲突时追加序号；总长不超过 32。"""
-    raw = str(host or "").strip().lower()
-    host_part = _KEY_RE.sub("_", raw).strip("_")
-    base = ("quick_" + host_part).rstrip("_") if host_part else "quick_site"
-    base = base[:32]
-    used = set(existing)
-    if base not in used:
-        return base
-    index = 2
-    while True:
-        suffix = f"_{index}"
-        candidate = base[: 32 - len(suffix)].rstrip("_") + suffix
-        if candidate not in used:
-            return candidate
-        index += 1
-
-
-def build_site_dict(
-    *,
-    key: str,
-    url: str,
-    title: str,
-    candidate: Candidate,
-    next_selector: Optional[str],
-    pages: int,
-    render: bool,
-) -> Dict[str, Any]:
-    """把识别候选变成可直接加载的站点字典。"""
-    fields = dict(candidate.fields or {})
-    unique_by: list[str] = []
-    if "link" in fields:
-        unique_by = ["link"]
-    elif "title" in fields:
-        unique_by = ["title"]
-
-    site: Dict[str, Any] = {
-        "name": (str(title or "").strip() or urlparse(url).netloc or key)[:60],
-        "start_urls": [url],
-        "list": {"container": candidate.container, "fields": fields},
-        "max_pages": max(1, int(pages or 1)),
-        "delay": 1.0,
-        "jitter": 0.3,
-        "timeout": 20,
-        "retries": 2,
-        "respect_robots": True,
-        "output": f"data/{key}",
-    }
-    if unique_by:
-        site["unique_by"] = unique_by
-    if next_selector:
-        site["next"] = {"selector": next_selector, "attr": "href"}
-    if render:
-        site["render"] = True
-    return site
-
-
-def site_config_from_dict(
-    key: str,
-    site: Dict[str, Any],
-    defaults: Optional[Dict[str, Any]] = None,
-) -> SiteConfig:
-    """通过一份临时 YAML 走正式校验，返回内存里的 SiteConfig。"""
-    with tempfile.TemporaryDirectory() as tmp:
-        path = Path(tmp) / "sites.yaml"
-        write_yaml_doc(path, {"defaults": defaults or {}, "sites": {key: site}})
-        return load_config(path).get(key)
 
 
 class QuickCrawlDialog(tk.Toplevel):

@@ -141,8 +141,8 @@ powershell -ExecutionPolicy Bypass -File .\build_exe.ps1
 - **sitemap 模式**：`max_pages` 不生效，上限是 `max_urls`；CLI 会提示这一点。
 - **render / 点选**：浏览器按需启动，单实例单页面，渲染是串行的；企业策略禁用远程调试时
   会失败，可用 `WEBCRAWLER_BROWSER` 指定浏览器路径。
-- **CI / Release**：主题素材（`assets/theme/app.ico`、`splash.png`）被 gitignore，
-  CI 上打包会回退图标并跳过启动图，属预期。
+- **CI / Release**：主题图标缺失时使用仓库图标。启动首帧为 `assets/startup.png`，
+  修改启动场景后可在 Windows 开发环境运行 `tools/capture_startup.py` 重新生成。
 - **体检**：外网站点域名无法解析时标记「跳过」，不算产品失败。
 
 ## 10. 文档索引

@@ -480,7 +480,7 @@ def detect(html: str, base_url: str = "", *, max_candidates: int = 5) -> Detecti
     )
 
 
-def detect_from_url(
+def fetch_page(
     url: str,
     *,
     respect_robots: bool = True,
@@ -489,8 +489,8 @@ def detect_from_url(
     delay: float = 1.0,
     headers: Optional[Dict[str, str]] = None,
     render: bool = False,
-) -> DetectionResult:
-    """抓一次列表页并识别结构。失败抛 FetchError。"""
+) -> tuple[str, str]:
+    """抓取列表首屏，返回正文与最终网址。失败抛 FetchError。"""
     site = SiteConfig(
         key="autodetect",
         name="autodetect",
@@ -503,10 +503,26 @@ def detect_from_url(
         headers=dict(headers or {}),
         render=render,
     )
-    with Fetcher(site, respect_robots=respect_robots, user_agent=user_agent) as fetcher:
+    with Fetcher(site, use_cache=False, respect_robots=respect_robots, user_agent=user_agent) as fetcher:
         response = fetcher.get(url)
-    logger.info("自动识别：%s → %s（%s 字符）", url, response.url, f"{len(response.text):,}")
-    result = detect(response.text, response.url)
+    return response.text, response.url
+
+
+def detect_from_url(
+    url: str,
+    *,
+    respect_robots: bool = True,
+    user_agent: Optional[str] = None,
+    timeout: float = 20.0,
+    delay: float = 1.0,
+    headers: Optional[Dict[str, str]] = None,
+    render: bool = False,
+) -> DetectionResult:
+    """抓一次列表页并识别结构。失败抛 FetchError。"""
+    text, final_url = fetch_page(url, respect_robots=respect_robots, user_agent=user_agent, timeout=timeout,
+                                 delay=delay, headers=headers, render=render)
+    logger.info("自动识别：%s → %s（%s 字符）", url, final_url, f"{len(text):,}")
+    result = detect(text, final_url)
     result.url = url
-    result.final_url = response.url
+    result.final_url = final_url
     return result

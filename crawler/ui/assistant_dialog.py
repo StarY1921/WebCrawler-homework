@@ -8,6 +8,7 @@ from tkinter import font as tkfont, messagebox, ttk
 from urllib.parse import urlsplit
 
 from ..collection_plan import make_plan, model_query, preview_plan
+from ..url_plan import discover, split_request
 from ..offline_demo import DEMO_KEY, DEMO_JSON_KEY
 from .ai_tools import create_client
 from .common import LLM_MAX_CALLS_PER_SESSION
@@ -25,24 +26,27 @@ class AssistantDialog(tk.Toplevel):
         self.app = app
         self.title("采集助手")
         self.configure(bg=BG)
-        self.geometry(f"920x{min(704, self.winfo_screenheight() - 85)}")
-        self.minsize(770, 565)
+        self.geometry(f"948x{min(762, self.winfo_screenheight() - 85)}")
+        self.minsize(770, 570)
         self.transient(app.root)
         style_window(self)
         self.plan = self.job = None
         self.cancel = threading.Event()
         self.responses = queue.Queue()
+        self.address = tk.StringVar()
+        self.render = tk.BooleanVar(value=False)
         self.prompt = tk.StringVar(value=app.smart_var.get())
         self._build()
-        self.prompt.trace_add("write", self._reset)
+        for value in (self.prompt, self.address, self.render):
+            value.trace_add("write", self._reset)
         self._reset()
-        if self.prompt.get():
+        if self.prompt.get() and not self._url_mode():
             self.generate()
         self.bind("<Configure>", self._fit, add="+")
         self.bind("<Escape>", lambda _: self.destroy())
         self.bind("<Destroy>", self._cleanup, add="+")
         self.grab_set()
-        self.entry.focus_set()
+        (self.entry if self.prompt.get() else self.url_entry).focus_set()
 
     def _build(self):
         body = tk.Frame(self, bg=BG, padx=22, pady=18)
@@ -51,7 +55,7 @@ class AssistantDialog(tk.Toplevel):
         self._top, self._body = top, body
         top.pack(fill="x", pady=(0, GAP))
         tk.Label(top, text="采集助手", bg=BG, fg=TEXT, font=FONT_PAGE_TITLE).pack(side="left")
-        tk.Label(top, text="描述需求    /    核对方案    /    试跑样本", bg=BG, fg=MUTED,
+        tk.Label(top, text="输入网址与需求    /    识别规则    /    预览样本", bg=BG, fg=MUTED,
                  font=FONT_SMALL).pack(side="left", padx=18)
         link_button(top, "关闭", self.destroy).pack(side="right")
         footer = tk.Frame(body, bg=BG)
@@ -65,8 +69,17 @@ class AssistantDialog(tk.Toplevel):
         self.note.pack(side="left", fill="x", expand=True)
         source = card(body)
         source.pack(fill="x")
+        target = tk.Frame(source, bg=CARD)
+        target.pack(fill="x", padx=CARD_X, pady=(12, 0))
+        tk.Label(target, text="列表网址", font=FONT_SMALL, bg=CARD, fg=MUTED).pack(side="left", padx=(0, 12))
+        self.browser = ttk.Checkbutton(target, text="浏览器渲染", variable=self.render)
+        self.browser.pack(side="right", padx=(16, 0))
+        self.url_entry = ttk.Entry(target, textvariable=self.address, font=FONT_SMALL, style="Search.TEntry")
+        self.url_entry.pack(fill="x", expand=True, ipady=2)
+        self.url_entry.bind("<Return>", lambda _: self.entry.focus_set())
         row = tk.Frame(source, bg=CARD)
-        row.pack(fill="x", padx=CARD_X, pady=(14, 6))
+        row.pack(fill="x", padx=CARD_X, pady=(6, 4))
+        tk.Label(row, text="采集需求", font=FONT_SMALL, bg=CARD, fg=MUTED).pack(side="left", padx=(0, 12))
         self.local = primary_button(row, "生成方案", self.generate)
         self.local.pack(side="right")
         self.ai = soft_button(row, "AI 理解", lambda: self.generate(ai=True))
@@ -75,8 +88,10 @@ class AssistantDialog(tk.Toplevel):
         self.entry.pack(fill="x", expand=True, ipady=3)
         self.entry.bind("<Return>", lambda _: self.generate())
         examples = tk.Frame(source, bg=CARD)
-        examples.pack(fill="x", padx=CARD_X, pady=(0, 10))
+        self._examples = examples
+        examples.pack(fill="x", padx=CARD_X, pady=(0, 8))
         tk.Label(examples, text="试一试", font=FONT_SMALL, bg=CARD, fg=MUTED).pack(side="left")
+        link_button(examples, "网址示例", self.url_demo).pack(side="left", padx=(10, 0))
         link_button(examples, "离线名言", self.demo).pack(side="left", padx=10)
         link_button(examples, "离线 JSON", lambda: self.demo(True)).pack(side="left")
         site = self.app._current_site()
@@ -91,11 +106,14 @@ class AssistantDialog(tk.Toplevel):
         self.values = []
         stats = tk.Frame(overview, bg=CARD)
         stats.pack(fill="x", padx=CARD_X, pady=(14, 10))
+        self.labels = []
         for col, title in enumerate(("采集站点", "关键词", "采集上限", "正式输出")):
             stats.columnconfigure(col, weight=1, uniform="value")
             box = tk.Frame(stats, bg=CARD)
             box.grid(row=0, column=col, sticky="ew")
-            tk.Label(box, bg=CARD, fg=MUTED, text=title, font=FONT_SMALL).pack(anchor="w")
+            caption = tk.Label(box, bg=CARD, fg=MUTED, text=title, font=FONT_SMALL)
+            caption.pack(anchor="w")
+            self.labels.append(caption)
             value = tk.Label(box, bg=CARD, fg=ACCENT if not col else TEXT, font=FONT_BOLD,
                              width=1, anchor="w")
             value.pack(fill="x", pady=(6, 0))
@@ -108,6 +126,7 @@ class AssistantDialog(tk.Toplevel):
         head = tk.Frame(samples, bg=CARD)
         head.pack(fill="x", padx=CARD_X, pady=(10, 8))
         section_label(head, "试跑样本", "PREVIEW").pack(side="left")
+        self.rules_button = link_button(head, "查看规则", self._toggle_rules)
         self.summary = tk.Label(head, bg=CARD, fg=MUTED, font=FONT_CODE)
         self.summary.pack(side="right")
         wrap = tk.Frame(samples, bg=INPUT_BG)
@@ -124,7 +143,7 @@ class AssistantDialog(tk.Toplevel):
     def _fit(self, event):
         if event.widget is not self:
             return
-        compact = event.height < 660
+        compact = event.height < 702
         if getattr(self, "_compact", None) == compact:
             return
         self._compact = compact
@@ -132,11 +151,20 @@ class AssistantDialog(tk.Toplevel):
         self._overview.pack_configure(pady=8 if compact else GAP)
         if compact:
             self._top.pack_forget()
+            self._examples.pack_forget()
         else:
             self._top.pack(fill="x", pady=(0, GAP), before=self._source)
+            self._examples.pack(fill="x", padx=CARD_X, pady=(0, 8))
+
+    def _url_mode(self):
+        return bool(self.address.get().strip() or "://" in self.prompt.get())
 
     def _reset(self, *_):
-        self.plan = None
+        self.plan = self.draft = None
+        self.show_rules = False
+        self.rules_button.pack_forget()
+        self.rules_button.configure(text="查看规则")
+        self.labels[1].configure(text="列表容器" if self._url_mode() else "关键词")
         self.run.configure(text="试跑 3 条")
         self.table.delete(*self.table.get_children())
         self.table.configure(columns=())
@@ -144,16 +172,34 @@ class AssistantDialog(tk.Toplevel):
         self.empty.place(relx=.5, rely=.5, anchor="center")
         for label in self.values:
             label.configure(text="—")
-        self.meta.configure(text="例如　在 GitHub 搜 Python，前 2 页，最多 10 条，导出为 Excel")
         self.summary.configure(text="首个入口   /   最多 3 条")
-        self.note.configure(text="本地解析已配置的站点，生成方案不会发起抓取。", fg=MUTED)
+        self.local.configure(text="生成并试跑" if self._url_mode() else "生成方案")
+        self.ai.configure(text="AI 识别" if self._url_mode() else "AI 理解")
+        self.apply.configure(text="填入采集页")
+        self.meta.configure(text="例如　提取标题、作者和链接，最多 20 条，导出为 Excel")
+        self.note.configure(text="不填网址时可按站点名搜索，例如「在 GitHub 搜 Python」。", fg=MUTED)
+        if self._url_mode():
+            self.empty.configure(text="生成规则后，这里会显示从该网页提取的真实样本")
+            self.note.configure(text="将访问指定页面并在首屏试跑。需求留空时自动识别字段。")
         self._controls(False)
 
     def _controls(self, busy):
-        for button in (self.local, self.ai, self.entry):
+        self.browser.configure(state="disabled" if busy or not self._url_mode() else "normal")
+        for button in (self.local, self.ai, self.entry, self.url_entry):
             button.configure(state="disabled" if busy else "normal")
         for button in (self.run, self.apply):
             button.configure(state="disabled" if busy or not self.plan else "normal")
+
+    def url_demo(self):
+        if self.job:
+            return
+        if not self.app._ensure_demo_site():
+            self.note.configure(text="离线示例无法启动，请查看日志。", fg=ERROR)
+            return
+        self.render.set(False)
+        self.address.set(self.app._demo_server.url)
+        self.prompt.set("提取名言、作者和标签，最多 3 条，导出为 Excel")
+        self.generate()
 
     def demo(self, json_mode=False):
         if self.job:
@@ -162,6 +208,7 @@ class AssistantDialog(tk.Toplevel):
 
     def example(self, text):
         if not self.job:
+            self.address.set("")
             self.prompt.set(text)
             self.generate()
 
@@ -170,6 +217,14 @@ class AssistantDialog(tk.Toplevel):
             return
         text = self.prompt.get().strip()
         self._reset()
+        try:
+            url, text = split_request(self.address.get(), text)
+        except ValueError as exc:
+            self.note.configure(text=str(exc), fg=ERROR)
+            return
+        if url:
+            self._discover(url, text, ai)
+            return
         if "离线名言" in text or "离线 JSON" in text:
             if not self.app._ensure_demo_site():
                 self.note.configure(text="本地示例启动失败，请查看运行日志。", fg=ERROR)
@@ -199,6 +254,65 @@ class AssistantDialog(tk.Toplevel):
         except ValueError as exc:
             self.note.configure(text=str(exc), fg=ERROR)
 
+    def _discover(self, url, text, ai):
+        if ai:
+            if self.app._llm_calls >= LLM_MAX_CALLS_PER_SESSION:
+                self.note.configure(text="已达到本次启动的模型调用上限。", fg=ERROR)
+                return
+            if not messagebox.askokcancel(
+                "用 AI 识别字段",
+                "将访问该网址，并向设置中的模型发送需求文本与首屏的标签、类名结构。"
+                "不发送页面正文、网址或 Cookie。请勿在需求中输入私人信息。", parent=self,
+            ):
+                return
+            self.app._llm_calls += 1
+        settings, base = self.app.settings, self.app.base_dir
+        options = dict(render=self.render.get(), stop=self.cancel.is_set)
+        keys = set(self.app.config.sites)
+
+        def work():
+            if ai:
+                with create_client(settings, base_dir=base) as client:
+                    return discover(url, text, keys, client=client, **options)
+            return discover(url, text, keys, **options)
+
+        self.empty.configure(text="正在识别列表，校验字段并试跑…")
+        self._start(work, self._show_draft, "正在读取首屏并生成临时规则…")
+
+    def _show_draft(self, draft):
+        self.draft = draft
+        self._show(draft.plan)
+        self.values[1].configure(text=draft.plan.site.list_rule.container)
+        self.apply.configure(text="使用临时站点")
+        self.run.configure(text="重新试跑")
+        self.rules_button.pack(side="left", padx=14)
+        self._samples(draft.sample)
+        self.summary.configure(text=f"{draft.origin}识别    /    命中 {draft.hits} 条    /    预览 {len(draft.sample.rows)} 条")
+        self.note.configure(text=draft.warning or "试跑完成。规则仅本次会话有效，未修改站点文件。",
+                            fg=ERROR if draft.warning else ACCENT)
+
+    def _toggle_rules(self):
+        if self.job or not self.draft:
+            return
+        self.show_rules = not self.show_rules
+        self.table.delete(*self.table.get_children())
+        self.rules_button.configure(text="返回样本" if self.show_rules else "查看规则")
+        if not self.show_rules:
+            self._show_draft(self.draft)
+            return
+        self.table.configure(columns=("field", "selector", "attr", "fill"))
+        for col, title, width in zip(self.table["columns"], ("字段", "选择器", "取值", "首屏填充"),
+                                     (120, 360, 95, 100)):
+            self.table.heading(col, text=title)
+            self.table.column(col, width=width, minwidth=80)
+        site = self.plan.site
+        for name, rule in site.list_rule.fields.items():
+            self.table.insert("", "end", values=(name, rule.selector, rule.attr or "text",
+                                                  f"{self.draft.fill[name]} / {self.draft.hits}"))
+        if site.next_rule:
+            self.table.insert("", "end", values=("下一页", site.next_rule.selector, "href", "已识别"))
+        self.note.configure(text="核对字段和样本后可使用临时站点，正式采集需另行启动。", fg=MUTED)
+
     def _show(self, plan):
         self.plan = plan
         site = plan.site
@@ -217,6 +331,9 @@ class AssistantDialog(tk.Toplevel):
 
     def preview(self):
         if not self.plan or self.job:
+            return
+        if self.draft:
+            self.generate(ai=self.draft.origin == "AI")
             return
         plan = self.plan
         server = self.app._demo_server
@@ -257,7 +374,7 @@ class AssistantDialog(tk.Toplevel):
     def _apply(self):
         if self.plan and not self.job:
             try:
-                self.app._apply_collection_plan(self.plan)
+                self.app._apply_collection_plan(self.plan, temporary=self.draft is not None)
             except ValueError as exc:
                 self.note.configure(text=str(exc), fg=ERROR)
             else:
