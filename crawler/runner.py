@@ -24,6 +24,7 @@ from .failures import FailureStore, failure_path
 from .fetcher import Fetcher
 from .http_cache import cache_path_for
 from .pipeline import Pipeline
+from .quality_review import QualityReview
 from .snapshot import ChangeReport, compare_and_save
 from .spider import Spider, Stats, StopCrawl
 
@@ -68,6 +69,7 @@ class CrawlRequest:
     sitemap: Optional[SitemapRule] = None
     extract: Optional[ExtractRule] = None
     prepare_storage_state: Optional[PrepareStorageState] = None
+    review_quality: bool = False
 
 
 @dataclass
@@ -102,6 +104,7 @@ class RunResult:
     change: Optional[ChangeReport] = None
     pipeline: Optional[Pipeline] = None
     diagnosis: Optional[CrawlDiagnosis] = None
+    review: Optional[QualityReview] = None
 
 
 def _site_for_run(site: SiteConfig, request: CrawlRequest) -> SiteConfig:
@@ -155,6 +158,7 @@ class CrawlRunner:
         snapshots: Dict[str, Dict[str, Any]] = {}
         queries = list(request.queries or [request.keyword])
         diagnostics = CrawlDiagnostics(run_site, request.output)
+        review = QualityReview(request.site, run_site.field_names) if request.review_quality else None
         executed_queries: List[str] = []
         should_stop = events.should_stop or (lambda: False)
 
@@ -196,6 +200,7 @@ class CrawlRunner:
                 pipeline = Pipeline(
                     request.output, request.formats, run_site.field_names, run_site.unique_by,
                     logger=logger, site_key=run_site.key, mysql=request.mysql,
+                    quality=review.output if review is not None else None,
                 )
                 resources.callback(pipeline.close)
                 failure_store = FailureStore(
@@ -258,6 +263,7 @@ class CrawlRunner:
                     downloader=downloader,
                     on_rows=self.enricher.enrich_page if self.enricher is not None else None,
                     llm_text=self.enricher is not None and self.enricher.needs_text,
+                    on_first_page=review.capture if review is not None and index == 1 else None,
                     observe_rows=lambda rows, primary=index == 1: diagnostics.observe(rows, primary=primary),
                 )
                 stats.merge(spider.run())
@@ -279,6 +285,12 @@ class CrawlRunner:
             stats.added = change.added
             stats.changed = change.changed
 
+        diagnosis = diagnostics.finish(
+            stats, keyword=queries[0], variables=request.variables, storage_state=state,
+            stopped=stopped, save=not request.dry_run,
+        )
+        if review is not None and diagnostics.baseline:
+            review.previous_hits, _, review.baseline = diagnostics.baseline
         return RunResult(
             stats=stats,
             pending_failures=pending,
@@ -290,8 +302,6 @@ class CrawlRunner:
             queries=executed_queries,
             change=change,
             pipeline=pipeline,
-            diagnosis=diagnostics.finish(
-                stats, keyword=queries[0], variables=request.variables, storage_state=state,
-                stopped=stopped, save=not request.dry_run,
-            ),
+            diagnosis=diagnosis,
+            review=review,
         )

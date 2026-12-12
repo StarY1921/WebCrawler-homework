@@ -42,7 +42,7 @@ class QualityTracker:
         self.items += 1
         for name in self.field_names:
             stats = self.fields.setdefault(name, FieldQuality(name))
-            if _empty(item.get(name)):
+            if is_empty(item.get(name)):
                 stats.empty += 1
             else:
                 stats.filled += 1
@@ -67,7 +67,7 @@ class QualityTracker:
         return sorted(with_data, key=lambda stats: stats.rate)[: max(0, limit)]
 
 
-def _empty(value: Any) -> bool:
+def is_empty(value: Any) -> bool:
     if value is None:
         return True
     if isinstance(value, str):

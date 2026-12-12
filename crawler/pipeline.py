@@ -77,6 +77,7 @@ class Pipeline:
         logger: Optional[logging.Logger] = None,
         site_key: str = "",
         mysql: Optional[Dict[str, Any]] = None,
+        quality: Optional[QualityTracker] = None,
     ) -> None:
         self.base = Path(base_path)
         self.field_names = list(field_names)
@@ -99,7 +100,7 @@ class Pipeline:
         self._mysql_target: Optional[str] = None
         self._last_total: Optional[int] = None
         self._quality_path: Optional[Path] = None
-        self.quality = QualityTracker(self.field_names)
+        self.quality = quality if quality is not None else QualityTracker(self.field_names)
 
         try:
             if "csv" in self.formats:

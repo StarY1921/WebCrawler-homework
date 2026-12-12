@@ -598,6 +598,39 @@ class OverviewPipelineLayoutTest(unittest.TestCase):
         self.assertEqual(app._limit_run, 3)
         overrides.assert_not_called()
 
+    def test_quality_center_scopes_and_expired_review(self):
+        from crawler.quality_review import QualityReview
+        from crawler.ui.quality_dialog import QualityDialog
+
+        app = self._make_app()
+        review = QualityReview(app._current_site())
+        review.capture('<div class="quote"><b>示例</b></div>', "", [{"text": ""}])
+        app._set_quality_review(review)
+        self.assertTrue(app._quality_strip.winfo_manager())
+        dialog = QualityDialog(app.root, review, app.config_path, app.settings, app.base_dir, lambda: None)
+        self.addCleanup(dialog.destroy)
+        self.assertEqual(dialog.selected, "text")
+        dialog._select_scope("output")
+        self.assertEqual(dialog.scope, "output")
+        dialog._select_scope("first")
+        self.assertEqual(dialog.selector.get(), "span.text")
+        dialog.selector.set("b")
+        self.assertIsNone(dialog.plan)
+        self.assertFalse(dialog.apply._enabled)
+        dialog._responses.put(("b", mock.Mock(name="text", before=0, after=1, total=1, examples=["示例"]), ""))
+        dialog._poll()
+        self.assertTrue(dialog.apply._enabled)
+        with mock.patch("crawler.ui.quality_dialog.messagebox.askyesno", return_value=False), \
+                mock.patch.object(dialog, "_start") as start:
+            dialog._confirm()
+            start.assert_not_called()
+        dialog.selector.set("span")
+        self.assertFalse(dialog.apply._enabled)
+        self.assertIsNone(dialog.plan)
+        app._set_running(True)
+        self.assertFalse(app._quality_strip.winfo_manager())
+        self.assertIsNone(app._quality_review)
+
     def test_overview_shortcuts_and_run_controls(self):
         app = self._make_app(Settings(site="quotes", simple_mode=True, effects="off"))
         self.assertTrue(app._quick_card.winfo_manager())

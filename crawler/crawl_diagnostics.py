@@ -49,6 +49,7 @@ class CrawlDiagnostics:
         ]
         self.first_page = QualityTracker(field_names)
         self.first_page_count: int | None = None
+        self.baseline: tuple[int, int, dict[str, float]] | None = None
         self.matched = 0
         self.list_errors = 0
         self.detail_errors = 0
@@ -90,7 +91,7 @@ class CrawlDiagnostics:
 
         if self.first_page_count is not None:
             profile = self._profile(keyword, variables, storage_state)
-            baseline = self._load(profile) if profile else None
+            baseline = self.baseline = self._load(profile) if profile else None
             if baseline and not self.first_page_count:
                 return CrawlDiagnosis(
                     "container_drift", "首屏命中可能异常",

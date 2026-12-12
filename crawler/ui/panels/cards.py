@@ -464,6 +464,7 @@ class CardsMixin:
         ).pack(side="left", padx=12, pady=8)
         link_button(alert, "查看日志", lambda: self._switch_view("log")).pack(side="right", padx=12)
         self._overview_check = link_button(alert, "检查选择器", self._open_diagnostic_url)
+        self._overview_repair = soft_button(alert, "查看质量", self._open_quality_review)
         tk.Label(
             alert, textvariable=self._diag_detail_var, font=FONT_SMALL,
             fg=TEXT, bg=ERROR_BG, anchor="w", width=1,
@@ -474,6 +475,10 @@ class CardsMixin:
             self._overview_check.pack(side="right", padx=6)
         else:
             self._overview_check.pack_forget()
+        if self._diag_selector_check and self._quality_review:
+            self._overview_repair.pack(side="right", padx=(6, 12))
+        else:
+            self._overview_repair.pack_forget()
         self._overview_alert.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(10, 0))
 
     def _build_log_card(self, parent: tk.Frame) -> None:

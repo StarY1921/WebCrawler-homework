@@ -568,6 +568,7 @@ class CrawlFlowMixin:
         try:
             # 页数和间隔只放进这一轮的请求，不改站点对象本身。
             request = CrawlRequest(
+                review_quality=True,
                 site=site,
                 output=out_base,
                 formats=formats,
@@ -636,6 +637,7 @@ class CrawlFlowMixin:
                     stored_total,
                     mysql_target,
                     result.diagnosis,
+                    result.review,
                 )
             )
         except Exception as exc:  # noqa: BLE001 - 任何异常都要反馈到界面

@@ -17,6 +17,7 @@ from tkinter import filedialog, messagebox, ttk
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from ..pipeline import LIST_SEPARATOR
+from ..quality import is_empty
 from ..xlsx import write_workbook
 from .theme import (
     BG,
@@ -44,6 +45,7 @@ from .widgets import (
     link_button,
     scrollbar,
     secondary_button,
+    soft_button,
     section_label,
 )
 from .motion import animate_window
@@ -158,6 +160,7 @@ class ResultPreview(tk.Frame):
         self._capped = False
         self._sort_column: Optional[str] = None
         self._sort_desc = False
+        self._missing_only = False
         self._filter_var = tk.StringVar()
         self._render_job: Optional[str] = None
         self._default_name = "preview"
@@ -182,6 +185,8 @@ class ResultPreview(tk.Frame):
         self._export_btn = link_button(header, "导出", self.export_view)
         self._export_btn.pack(side="right", padx=(0, 12))
 
+        self._missing_btn = soft_button(header, "只看缺失", self._toggle_missing)
+        self._missing_btn.pack(side="right", padx=(0, 16))
         self._filter_entry = ttk.Entry(
             header,
             textvariable=self._filter_var,
@@ -294,6 +299,8 @@ class ResultPreview(tk.Frame):
         title, sub = self._hint_parts(text or self._empty_hint)
         if self._filter_var.get().strip():
             title, sub = "没有匹配的记录", "换个关键字再试试"
+        if self._missing_only:
+            title, sub = "没有符合条件的缺失行", "点「显示全部」取消缺失筛选"
         self._empty_title.configure(text=title)
         self._empty_sub.configure(text=sub)
         if sub:
@@ -440,6 +447,8 @@ class ResultPreview(tk.Frame):
         self._fresh_job = None
         self._fresh_iid = None
         self._items.clear()
+        self._missing_only = False
+        self._missing_btn.configure(text="只看缺失")
         self._iid_to_item.clear()
         self._capped = False
         self._sort_column = None
@@ -462,7 +471,7 @@ class ResultPreview(tk.Frame):
         """
         if not self._columns or not items:
             return
-        flat = not self._filter_var.get().strip() and self._sort_column is None
+        flat = not self._missing_only and not self._filter_var.get().strip() and self._sort_column is None
         last_iid = None
         last_base = "even"
         first_row = len(self._items) == 0
@@ -509,9 +518,17 @@ class ResultPreview(tk.Frame):
         self._filter_entry.selection_clear()
         return "break"
 
+    def _toggle_missing(self) -> None:
+        self._missing_only = not self._missing_only
+        self._missing_btn.configure(text="显示全部" if self._missing_only else "只看缺失")
+        self._render()
+
     def _visible_items(self) -> List[Dict[str, Any]]:
         query = self._filter_var.get()
-        items = [item for item in self._items if row_matches(item, query)]
+        items = [
+            item for item in self._items if row_matches(item, query)
+            and (not self._missing_only or any(is_empty(item.get(k)) for k in self._columns))
+        ]
         if self._sort_column is not None:
             items.sort(
                 key=lambda item: sort_key(item.get(self._sort_column, "")),

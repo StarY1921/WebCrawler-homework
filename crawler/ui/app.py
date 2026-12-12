@@ -48,6 +48,7 @@ from ..account_flow import resolve_account_names
 from ..accounts import state_path
 from ..llm_client import stop_local_server
 from ..crawl_diagnostics import CrawlDiagnosis
+from ..quality_review import QualityReview
 from ..login import login_site, login_state_path, state_cookies, state_summary
 from ..pipeline import with_auto_dedupe
 from .batch import BatchQueueDialog
@@ -134,6 +135,7 @@ from .theme import (
 from .widgets import (
     AppHeader,
     NavRail,
+    soft_button,
     card,
     hairline,
     link_button,
@@ -486,7 +488,9 @@ class CrawlerApp(
             head, bg=IDLE_BG,
             highlightbackground=BORDER_STRONG, highlightthickness=1,
         )
-        self.status_box.grid(row=0, column=1, sticky="e")
+        self._quality_review = None
+        self._quality_strip = soft_button(head, "数据质量", self._open_quality_review)
+        self.status_box.grid(row=0, column=2, sticky="e")
         self.status_pill = tk.Frame(self.status_box, bg=IDLE_BG)
         self.status_pill.pack(side="left")
         self.status_dot = tk.Label(
@@ -522,6 +526,40 @@ class CrawlerApp(
         self._page_kicker_var.set(tracked(kicker))
         self._page_title_var.set(title)
         self._page_sub_var.set(sub)
+        self._sync_quality_strip()
+
+    def _sync_quality_strip(self) -> None:
+        if self._quality_review and self._view in ("collect", "result"):
+            self._quality_strip.grid(row=0, column=1, sticky="e", padx=(0, 16))
+        else:
+            self._quality_strip.grid_remove()
+
+    def _set_quality_review(self, review: Optional[QualityReview]) -> None:
+        self._quality_review = review
+        if review is not None:
+            rate = review.first.coverage if review.hits is not None else review.output.coverage
+            label = "首屏" if review.hits is not None else "写入"
+            summary = f"{label}填充 {rate:.1%}" if rate is not None else f"{label}无样本"
+            self._quality_strip.configure(text=f"数据质量    ·    {summary}   ›")
+        self._sync_quality_strip()
+
+    def _open_quality_review(self) -> None:
+        from .quality_dialog import QualityDialog
+
+        review = self._quality_review
+        if review is None or review.site.key != self._selected_key():
+            return
+        if self._queue_active and self._queue_keys:
+            self._toast("批量队列仍在运行，结束后再查看本轮质量", WARN)
+            return
+
+        def saved():
+            self._set_quality_review(None)
+            self._hide_diagnostics()
+            self._reload_after_editor(review.site.key, created=False)
+            self._toast("选择器已保存，重新采集后查看最新质量", OK)
+
+        QualityDialog(self.root, review, self.config_path, self.settings, self.base_dir, saved)
 
     def _draw_hero_flow(self) -> None:
         """四步流程的状态改由流水线画布呈现（旧主视觉流程条已移除）。"""
@@ -2326,6 +2364,7 @@ class CrawlerApp(
         if not keys:
             self.site_var.set("")
             self._overview_site = None
+            self._set_quality_review(None)
             self._hide_diagnostics()
             self._reset_site_metrics()
             self._refresh_monitor()
@@ -2579,6 +2618,9 @@ class CrawlerApp(
         site = self._current_site()
         if site is None:
             return
+        if self._quality_review and self._quality_review.site != site:
+            self._set_quality_review(None)
+            self._hide_diagnostics()
         if site.key != getattr(self, "_overview_site", None):
             self._overview_site = site.key
             self._hide_diagnostics()
@@ -2947,8 +2989,11 @@ class CrawlerApp(
         db_total: Optional[int] = None,
         db_target: Optional[str] = None,
         diagnosis: Optional[CrawlDiagnosis] = None,
+        review: Optional[QualityReview] = None,
     ) -> None:
         self._set_running(False)
+        if review is not None and review.site.key == self._selected_key():
+            self._set_quality_review(review)
         stopped = self.stop_event.is_set()
         title = "已停止" if stopped else "完成"
         check_selectors = diagnosis is not None and diagnosis.check_selectors
@@ -3232,6 +3277,7 @@ class CrawlerApp(
 
     def _set_running(self, running: bool) -> None:
         if running:
+            self._set_quality_review(None)
             self._hide_diagnostics()
             self._show_quick_card(False)
             self._schedule_btn.pack_forget()

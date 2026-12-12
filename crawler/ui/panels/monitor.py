@@ -122,9 +122,19 @@ class MonitorMixin:
 
         head = tk.Frame(inner, bg=CARD)
         head.pack(fill="x")
-        dot = tk.Canvas(head, width=8, height=8, bg=CARD, highlightthickness=0, bd=0)
-        dot.pack(side="left", pady=(2, 0))
-        dot.create_oval(1, 1, 7, 7, fill=FAINT, outline="", tags="dot")
+        dot = tk.Canvas(head, width=24, height=24, bg=CARD, highlightthickness=0, bd=0)
+        dot.pack(side="left")
+        if key == "items":
+            dot.create_line(4, 14, 4, 20, 20, 20, 20, 14, fill=MUTED, width=2)
+            dot.create_line(12, 3, 12, 15, fill=MUTED, width=2, tags="dot")
+            dot.create_line(7, 10, 12, 15, 17, 10, fill=MUTED, width=2, tags="dot")
+        elif key == "errors":
+            dot.create_oval(3, 3, 21, 21, outline=MUTED, width=2)
+            dot.create_line(12, 7, 12, 13, fill=MUTED, width=2, tags="dot")
+            dot.create_oval(11, 15, 13, 17, fill=MUTED, outline="", tags="dot")
+        else:
+            dot.create_line(12, 3, 22, 9, 12, 14, 2, 9, 12, 3, fill=MUTED, width=2)
+            dot.create_line(2, 14, 12, 20, 22, 14, fill=MUTED, width=2, tags="dot")
         self._monitor_dots[key] = dot
         tk.Label(
             head, text=title, font=FONT_BOLD, fg=TEXT, bg=CARD,
@@ -251,7 +261,7 @@ class MonitorMixin:
         for key, (_, label) in values.items():
             live = str(self.metric_vars[key].get())
             caption = self._monitor_captions[key]
-            dot_color = FAINT
+            dot_color = MUTED
             if live not in ("—", ""):
                 self._monitor_tickers[key].set(live)
                 label.configure(fg=ERROR if key == "errors" and live != "0" else TEXT)
@@ -447,11 +457,16 @@ class MonitorMixin:
         plot_h = height - top - bottom
         if not series:
             title = "当前站点暂无记录" if self._trend_scope == "site" else "暂无采集记录"
-            canvas.create_text(
-                width / 2, height / 2,
-                text=f"{title}   ·   首次采集后显示写入条数与耗时",
-                font=FONT_SMALL, fill=MUTED,
-            )
+            if height >= 106:
+                x, y = width / 2, height / 2 - 30
+                for i, h in enumerate((8, 16, 12, 24, 19)):
+                    left = x - 22 + i * 10
+                    canvas.create_rectangle(left, y + 10 - h, left + 5, y + 10,
+                                            fill=ACCENT if i == 3 else MUTED, outline="")
+                canvas.create_text(x, y + 32, text=title, font=FONT_BOLD, fill=TEXT)
+                canvas.create_text(x, y + 58, text="试跑一次即可查看写入条数与耗时", font=FONT_SMALL, fill=MUTED)
+            else:
+                canvas.create_text(width / 2, height / 2, text=title, font=FONT_SMALL, fill=MUTED)
             return
 
         values = [_as_float(entry.get(mode)) for entry in series]

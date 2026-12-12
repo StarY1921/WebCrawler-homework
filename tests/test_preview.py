@@ -190,6 +190,24 @@ class ResultPreviewWidgetTest(unittest.TestCase):
         self.preview._toggle_sort("price")
         self.assertEqual(self._values(), [("1",), ("2",), ("10",)])
 
+    def test_missing_filter_respects_columns_search_sort_and_clear(self):
+        preview = self.preview
+        preview.set_columns(["title", "votes"])
+        preview.add_many([{"title": "abc", "votes": 0}, {"title": "aardvark", "votes": " "},
+                          {"title": "apple"}, {"title": "other", "votes": []}])
+        preview._toggle_missing()
+        self.assertEqual(preview.visible_rows, 3)
+        preview._filter_var.set("a")
+        preview._toggle_sort("title")
+        self.assertEqual([i["title"] for i in preview._visible_items()], ["aardvark", "apple"])
+        preview.add({"title": "additional", "votes": 42})
+        preview._render()
+        self.assertEqual(preview.visible_rows, 2)
+        preview.clear()
+        preview.add({"title": "new", "votes": 0})
+        self.assertEqual(preview.visible_rows, 1)
+        self.assertFalse(preview._missing_only)
+
     def test_filter_narrows_view(self):
         self.preview.set_columns(["text"])
         self.preview.add({"text": "apple pie"})
