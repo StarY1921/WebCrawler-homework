@@ -35,7 +35,8 @@ if ($LASTEXITCODE -ne 0) {
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host "[4/4] unittest" -ForegroundColor Cyan
-& $python -m unittest discover -s tests
+# 和 CI 一样按包发现测试，让 tests/__init__.py 在主线程回收 Tk 对象。
+& $python -m unittest discover -s tests -t .
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host "检查全部通过。" -ForegroundColor Green

@@ -51,7 +51,7 @@ from .widgets import (
 )
 
 _THEME_LABELS = (
-    ("石墨酸柠 ORBITAL", "orbital"),
+    ("石墨亮黄 ORBITAL", "orbital"),
     ("冷钢灰 STEEL", "steel"),
 )
 _SCALE_LABELS = (("90%", 0.9), ("100%", 1.0), ("110%", 1.1), ("125%", 1.25))

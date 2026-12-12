@@ -17,6 +17,13 @@ from crawler.ui.app import CrawlerApp
 from crawler.ui.settings import Settings, load_settings, save_settings
 
 
+def _destroy_root(root):
+    """取消此测试创建的 Tk 解释器中待执行的回调，控件销毁时再释放命令。"""
+    for job in root.tk.splitlist(root.tk.call("after", "info")):
+        root.tk.call("after", "cancel", job)
+    root.destroy()
+
+
 def _tk_available() -> bool:
     try:
         root = tk.Tk()
@@ -45,7 +52,7 @@ class AppSettingsPersistenceTest(unittest.TestCase):
                 encoding="utf-8",
             )
             root = tk.Tk()
-            self.addCleanup(root.destroy)
+            self.addCleanup(_destroy_root, root)
             root.withdraw()
             app = CrawlerApp(
                 root, base, config_path, load_config(config_path),
@@ -74,7 +81,7 @@ class AppSettingsPersistenceTest(unittest.TestCase):
                 encoding="utf-8",
             )
             root = tk.Tk()
-            self.addCleanup(root.destroy)
+            self.addCleanup(_destroy_root, root)
             root.withdraw()
             app = CrawlerApp(
                 root, base, config_path, load_config(config_path),
@@ -115,7 +122,7 @@ class AppSettingsPersistenceTest(unittest.TestCase):
                 encoding="utf-8",
             )
             root = tk.Tk()
-            self.addCleanup(root.destroy)
+            self.addCleanup(_destroy_root, root)
             root.withdraw()
             app = CrawlerApp(
                 root, base, config_path, load_config(config_path),
@@ -193,7 +200,7 @@ class AppSettingsPersistenceTest(unittest.TestCase):
             self.assertTrue(saved["llm_consent"])
             self.assertEqual(saved["llm_model"], "deepseek-chat")
             self.assertFalse(saved["auto_dedupe"])
-            root.destroy()
+            _destroy_root(root)
 
     def test_variable_inputs_are_remembered_per_site(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -223,7 +230,7 @@ class AppSettingsPersistenceTest(unittest.TestCase):
             )
             root = tk.Tk()
             root.withdraw()
-            self.addCleanup(root.destroy)
+            self.addCleanup(_destroy_root, root)
             app = CrawlerApp(
                 root, base, config_path, load_config(config_path), settings=None
             )
@@ -268,7 +275,7 @@ class AppSettingsPersistenceTest(unittest.TestCase):
             )
             root = tk.Tk()
             root.withdraw()
-            self.addCleanup(root.destroy)
+            self.addCleanup(_destroy_root, root)
             app = CrawlerApp(
                 root, base, config_path, load_config(config_path), settings=None
             )
@@ -307,7 +314,7 @@ class AppSettingsPersistenceTest(unittest.TestCase):
             )
             root = tk.Tk()
             root.withdraw()
-            self.addCleanup(root.destroy)
+            self.addCleanup(_destroy_root, root)
             app = CrawlerApp(
                 root, base, config_path, load_config(config_path), settings=None
             )
@@ -333,7 +340,7 @@ class AppSettingsPersistenceTest(unittest.TestCase):
             )
             root = tk.Tk()
             root.withdraw()
-            self.addCleanup(root.destroy)
+            self.addCleanup(_destroy_root, root)
             app = CrawlerApp(
                 root, base, config_path, load_config(config_path), settings=None
             )
@@ -388,7 +395,7 @@ class OverviewPipelineLayoutTest(unittest.TestCase):
         config_path.write_text(_QUOTES_YAML, encoding="utf-8")
         root = tk.Tk()
         root.withdraw()
-        self.addCleanup(root.destroy)
+        self.addCleanup(_destroy_root, root)
         app = CrawlerApp(
             root, base, config_path, load_config(config_path),
             settings=settings
@@ -424,6 +431,47 @@ class OverviewPipelineLayoutTest(unittest.TestCase):
         self.assertEqual(app._selected_key(), key)
         self.assertEqual(app.limit_var.get(), "4")
         self.assertEqual(app.config_path.read_bytes(), original)
+
+    def test_primary_action_sweep_respects_motion_and_stays_behind_text(self):
+        from crawler.ui.widgets import FxButton
+        root = tk.Tk()
+        root.withdraw()
+        self.addCleanup(_destroy_root, root)
+        btn = FxButton(root, "开始采集", variant="primary")
+        with mock.patch.object(effects, "enabled", return_value=False):
+            btn._animate_hover(1)
+            btn._animate_press(1)
+            btn._start_ripple()
+            self.assertIsNone(btn._btn_hover_tween)
+            self.assertIsNone(btn._press_tween)
+            self.assertIsNone(btn._ripple_tween)
+        btn._ripple = .5
+        btn._paint()
+        self.assertTrue(btn.find_withtag("sweep"))
+        self.assertEqual(btn.type(btn.find_all()[-1]), "text")
+        btn.configure(state="disabled")
+        self.assertFalse(btn.find_withtag("sweep"))
+
+    def test_startup_seek_reuses_geometry_and_clamps_readout(self):
+        from crawler.ui.startup import StartupScreen
+        root = tk.Tk()
+        root.withdraw()
+        self.addCleanup(_destroy_root, root)
+        splash = StartupScreen(root, Path.cwd(), None)
+        self.addCleanup(splash.destroy)
+        canvas = splash._canvas
+        items = canvas.find_all()
+        slices = canvas.find_withtag("scan")
+        ridge = slices[len(slices) // 2]
+        first = canvas.coords(ridge)
+        splash._on_progress(.48)
+        self.assertNotEqual(canvas.coords(ridge), first)
+        splash._on_progress(1.1)
+        self.assertEqual(canvas.itemcget("reading", "text"), "100%")
+        splash._on_progress(-.2)
+        self.assertEqual(canvas.itemcget("reading", "text"), "000%")
+        self.assertEqual(canvas.coords(ridge), first)
+        self.assertEqual(canvas.find_all(), items)
 
     def test_startup_scene_can_be_skipped_and_jobs_stop(self):
         from crawler.ui.startup import StartupScreen
@@ -861,7 +909,7 @@ class EffectsAndBackdropTest(unittest.TestCase):
         config_path.write_text(_QUOTES_YAML, encoding="utf-8")
         root = tk.Tk()
         root.withdraw()
-        self.addCleanup(root.destroy)
+        self.addCleanup(_destroy_root, root)
         settings = Settings(site="quotes", simple_mode=False, **overrides)
         return CrawlerApp(
             root, base, config_path, load_config(config_path), settings=settings

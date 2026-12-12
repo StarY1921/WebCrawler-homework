@@ -55,8 +55,9 @@ from .theme import (
     THEME_VARIANT,
     WARN,
 )
+from . import effects
 from .fx import bind_hover
-from .motion import DUR, REDUCED_MOTION, Tween, color as lerp_color
+from .motion import DUR, Tween, color as lerp_color
 
 
 def surface_of(parent: tk.Misc) -> str:
@@ -102,7 +103,7 @@ def card(parent: tk.Misc, *, interactive: bool = False) -> tk.Frame:
     """工业面板：1px 发丝描边 + 切角 + 左下/右下角括号。
 
     面板本身不再铺信号色；左上角只留一条 26px 的灰色定位线。
-    酸柠檬留给真正有状态的地方（主按钮、当前页签、运行中、选中）。
+    信号黄留给真正有状态的地方（主按钮、当前页签、运行中、选中）。
     只有 ``interactive=True`` 的卡片才响应悬停/按下，避免静态面板
     给出“点一下会打开什么”的错误暗示。
 
@@ -123,7 +124,7 @@ def card(parent: tk.Misc, *, interactive: bool = False) -> tk.Frame:
                 frame, width=size, height=size, bg=page_bg,
                 highlightthickness=0, bd=0,
             )
-            canvas.place(relx=relx, rely=rely, anchor=anchor)
+            canvas.place(relx=relx, rely=rely, anchor=anchor, bordermode="outside")
             corners.append((canvas, box))
 
         # 四个角各裁掉一个正方形，再补回四分之一圆，得到真正的圆角卡片
@@ -197,7 +198,7 @@ def card(parent: tk.Misc, *, interactive: bool = False) -> tk.Frame:
         canvas = tk.Canvas(
             frame, width=14, height=14, bg=CARD, highlightthickness=0, bd=0
         )
-        canvas.place(relx=relx, rely=rely, anchor=anchor)
+        canvas.place(relx=relx, rely=rely, anchor=anchor, bordermode="outside")
         corners.append((canvas, relx))
     _paint_corners(corners, BORDER_STRONG)
 
@@ -349,7 +350,7 @@ class Choice(tk.Label):
 
 
 class FxButton(tk.Canvas):
-    """画布按钮：悬停提亮并轻微生长，按下下沉，松开有一圈扩散光。
+    """画布按钮：悬停提亮并轻微生长，按下下沉，松开时主按钮扫光、次按钮扩散。
 
     尺寸在创建时按文字测量好，动画只改内部绘制，不触发布局重排。
     """
@@ -513,7 +514,7 @@ class FxButton(tk.Canvas):
     def _animate_hover(self, target: float) -> None:
         if self._btn_hover_tween is not None:
             self._btn_hover_tween.cancel()
-        if REDUCED_MOTION:
+        if not effects.enabled():
             self._btn_hover = target
             self._paint()
             return
@@ -529,7 +530,7 @@ class FxButton(tk.Canvas):
     def _animate_press(self, target: float) -> None:
         if self._press_tween is not None:
             self._press_tween.cancel()
-        if REDUCED_MOTION:
+        if not effects.enabled():
             self._press = target
             self._paint()
             return
@@ -543,7 +544,7 @@ class FxButton(tk.Canvas):
         self._press_tween.start()
 
     def _start_ripple(self) -> None:
-        if REDUCED_MOTION:
+        if not effects.enabled():
             return
         if self._ripple_tween is not None:
             self._ripple_tween.cancel()
@@ -604,6 +605,18 @@ class FxButton(tk.Canvas):
                     inset + 10, inset + 1 + press_dy, w - inset - 10,
                     inset + 1 + press_dy, fill=shine,
                 )
+                if 0 < self._ripple < 1:
+                    # 在胶囊两端圆心之间扫过，先绘高光再绘文字，不覆盖标签。
+                    travel = w - 2 * radius
+                    span = min(10, travel / 5)
+                    if span > 1:
+                        x = radius + (travel - 2 * span) * self._ripple
+                        top, bottom = inset + press_dy + 1, h - inset + press_dy - 1
+                        strength = math.sin(math.pi * self._ripple)
+                        self.create_polygon(
+                            x, bottom, x + span, top, x + 2 * span, top, x + span, bottom,
+                            fill=lerp_color(fill_color, "#FFFFFF", .66 * strength), tags="sweep",
+                        )
         elif style["hover_fill"] and hover > 0:
             tone = lerp_color(self._surface, style["hover_fill"], hover)
             rounded_rect(
@@ -626,7 +639,7 @@ class FxButton(tk.Canvas):
                     self, 1, 1, w - 1, h - 1, radius, outline=border_color,
                 )
 
-        # 只有主操作保留酸柠反馈；普通按钮用纸白描边，避免满屏闪绿光
+        # 只有主操作保留亮黄反馈；普通按钮用纸白描边，避免满屏闪光
         if self._variant == "primary":
             signal, signal_hot = ACCENT, ACCENT_HOVER
         elif self._variant == "ink":
@@ -658,7 +671,7 @@ class FxButton(tk.Canvas):
                 fill=signal_hot, width=2,
             )
 
-        if 0 <= self._ripple <= 1:
+        if self._variant != "primary" and 0 <= self._ripple <= 1:
             # 从按钮中心向外扩散的双圈光环，松开时能给到明确的点击确认
             r = self._ripple
             half = min(w, h) / 2
@@ -715,7 +728,7 @@ def secondary_button(
 def soft_button(
     parent: tk.Misc, text: str, command: Callable[[], None]
 ) -> FxButton:
-    """柠檬暗底按钮：重要，但不和主操作抢注意力。"""
+    """黄色暗底按钮：重要，但不和主操作抢注意力。"""
     return FxButton(parent, text, command, variant="soft")
 
 
@@ -861,12 +874,11 @@ class AppHeader(tk.Frame):
         self._clock_job = self.after(30000, self._tick)
 
     def _draw_mark(self, canvas: tk.Canvas) -> None:
-        """发丝六边形，中心留一枚很小的柠檬点，作为安静的品牌标记。"""
-        canvas.create_polygon(
-            15, 5, 25, 10, 25, 20, 15, 25, 5, 20, 5, 10,
-            outline=MUTED, fill="", width=1,
-        )
-        canvas.create_oval(13, 13, 17, 17, fill=ACCENT, outline="")
+        """沿用启动图的三条斜切标记。"""
+        for i in range(3):
+            x = 2 + i * 7
+            canvas.create_polygon(x, 22, x + 6, 8, x + 11, 8, x + 5, 22,
+                                  fill=ACCENT if i == 0 else TEXT, outline="")
 
     def _build_telemetry(self, parent: tk.Misc) -> None:
         """顶栏右侧的实时状态：连接状态 + 已抓页数 / 写入条数。"""
@@ -903,7 +915,7 @@ class AppHeader(tk.Frame):
         pages: object = 0,
         items: object = 0,
     ) -> None:
-        """运行中亮酸柠、出错亮红、空闲保持灰；数字直接来自实时统计。"""
+        """运行中用亮黄、出错用红色、空闲保持灰色；数字直接来自实时统计。"""
         color = ERROR if error else (ACCENT if running else MUTED)
         self._net_color = color
         self._draw_net()
@@ -989,7 +1001,7 @@ def _paint_icon(canvas: tk.Canvas, kind: str, color: str) -> None:
 class NavRail(tk.Frame):
     """左侧竖直导航：线性图标 + 中文名 + 当前项指示，保持克制。
 
-    选中项是浅底 + 柠檬竖条 + 亮色图标（纸面主题才用酸柠底）；
+    默认主题用整块亮黄标出当前位置，冷钢灰保留窄色条；
     编号不再上屏（快捷键帮助里仍有 Ctrl+1–5），设置项沉到栏底。
     """
 
@@ -1048,7 +1060,7 @@ class NavRail(tk.Frame):
             )
             holder.bind(
                 "<FocusIn>",
-                lambda _e, w=holder: w.configure(highlightbackground=ACCENT),
+                lambda _e, w=holder: w.configure(highlightbackground=TEXT),
             )
             holder.bind(
                 "<FocusOut>",
@@ -1095,9 +1107,9 @@ class NavRail(tk.Frame):
         holder = self._holders[key]
         active = key == self._active
         hovered = key == self._hover and not active
-        paper = THEME_VARIANT == "paper"
+        solid = THEME_VARIANT != "steel"
         if active:
-            bg = ACCENT if paper else CARD_2
+            bg = ACCENT if solid else CARD_2
         else:
             bg = CARD_2 if hovered else HEADER
         holder.configure(bg=bg)
@@ -1108,9 +1120,9 @@ class NavRail(tk.Frame):
             bg=ACCENT if active else (BORDER_STRONG if hovered else HEADER)
         )
         if active:
-            _paint_icon(icon, kind, ACTION_TEXT if paper else ACCENT)
-            text.configure(fg=ACTION_TEXT if paper else TEXT)
-            code.configure(fg=ACTION_TEXT if paper else MUTED)
+            _paint_icon(icon, kind, ACTION_TEXT if solid else ACCENT)
+            text.configure(fg=ACTION_TEXT if solid else TEXT)
+            code.configure(fg=ACTION_TEXT if solid else MUTED)
         elif hovered:
             _paint_icon(icon, kind, TEXT)
             text.configure(fg=TEXT)
@@ -1124,7 +1136,7 @@ class NavRail(tk.Frame):
 class PhaseRail(tk.Canvas):
     """阶段轨：站点 → 列表 → 详情 → 落盘 → 完成。
 
-    画布只画线、节点和读数，不用发光/扫描；酸柠只点亮当前节点。
+    画布只画线、节点和读数，不用发光/扫描；亮黄只点亮当前节点。
     状态由抓取流程显式设置：编号 + 名称、主读数、下面一行上下文说明，
     空闲时说明本轮配置，运行中说明当前进度，完成后说明结果。
     """

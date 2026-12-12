@@ -10,18 +10,15 @@ from .motion import REDUCED_MOTION, Tween, clamp, color, ease_in_out
 
 WIDTH, HEIGHT = 760, 412
 # 固定品牌色，与解压阶段的静态首帧保持一致，不受界面字号缩放影响。
-_INK = "#101213"
-_PANEL = "#191c1e"
-_LINE = "#393e40"
-_WHITE = "#f1f2ed"
-_LIME = "#e2fc45"
-_LIGHT = "#a4acaf"
+_INK = "#191a1b"
+_WHITE = "#f2f2ef"
+_SIGNAL = "#fffa00"
 _MONO = ("Consolas", -12)
 _DISPLAY = ("Arial Black", -55)
 _STEPS = ("启动采集工作台", "准备界面", "即将就绪", "工作台已就绪")
 
 
-def _terrain() -> list[list[float]]:
+def _terrain() -> list[list[tuple[float, float, float]]]:
     """等距投影采样。相邻行的峰线来自同一高度场，近处遮住远处。"""
     lines = []
     for row in range(49):
@@ -35,7 +32,7 @@ def _terrain() -> list[list[float]]:
                  + 80 * math.exp(-((u - .86) ** 2 * 51 + (v - .22) ** 2 * 34)))
             z += (math.sin(22 * u + 11 * v) * 8 + math.cos(36 * u - 14 * v) * 5
                   + math.sin(55 * u + 26 * v) * 2) * math.sin(math.pi * v) * math.sin(math.pi * u)
-            line.extend((544 + (u - v) * 178, 154 + (u + v) * 81 - z))
+            line.append((544 + (u - v) * 178, 154 + (u + v) * 81, z))
         lines.append(line)
     return lines
 
@@ -48,7 +45,7 @@ class StartupScreen(tk.Toplevel):
         super().__init__(master)
         self.withdraw()
         self.overrideredirect(True)
-        self.configure(bg=_INK)
+        self.configure(bg=_WHITE)
         self.attributes("-topmost", True)
         self._duration = max(0, duration)
         self._progress_tween = self._fade_tween = self._finish_job = None
@@ -56,7 +53,7 @@ class StartupScreen(tk.Toplevel):
         x = max(0, (self.winfo_screenwidth() - WIDTH) // 2)
         y = max(0, (self.winfo_screenheight() - HEIGHT) // 2)
         self.geometry(f"{WIDTH}x{HEIGHT}+{x}+{y}")
-        self._canvas = tk.Canvas(self, width=WIDTH, height=HEIGHT, bg=_INK, highlightthickness=0, bd=0)
+        self._canvas = tk.Canvas(self, width=WIDTH, height=HEIGHT, bg=_WHITE, highlightthickness=0, bd=0)
         self._canvas.pack(fill="both", expand=True)
         self._draw()
         self._on_progress(0)
@@ -66,67 +63,78 @@ class StartupScreen(tk.Toplevel):
     def _draw(self):
         c = self._canvas
 
-        def label(x, y, text, fill=_LIGHT, font=_MONO, anchor="w"):
+        def label(x, y, text, fill=_INK, font=_MONO, anchor="w"):
             return c.create_text(x, y, text=text, fill=fill, font=font, anchor=anchor)
 
-        # 台标、坐标线和标尺。
+        # 图版底层。斜切色带穿过整张图，地形和标尺压在它上面。
+        c.create_polygon(546, 0, 680, 0, 505, 348, 371, 348, fill=_SIGNAL)
+        c.create_polygon(686, 0, 692, 0, 517, 348, 511, 348, fill=_SIGNAL)
+        self._glints = [
+            c.create_polygon(0, 0, 1, 1, 1, 0, fill=fill)
+            for fill in ("#fffca0", _WHITE)
+        ]
+        for x in range(366, 724, 16):
+            for y in range(24, 331, 16):
+                if not 545 < x + y * .503 < 692:
+                    c.create_line(x, y, x + 1, y, fill="#babbb8")
+        for x, y in ((366, 40), (718, 40), (366, 320), (718, 320)):
+            c.create_line(x - 5, y, x + 5, y, fill=_INK)
+            c.create_line(x, y - 5, x, y + 5, fill=_INK)
+        for i in range(31):
+            y = 60 + i * 8
+            c.create_line(727 if i % 5 else 721, y, 731, y, fill="#949492")
+
+        # 左侧字标、索引与套印线。
         for i in range(3):
             x = 33 + i * 10
-            c.create_polygon(x, 44, x + 8, 26, x + 15, 26, x + 7, 44, fill=_LIME)
-        label(82, 35, "DATA COLLECTION", _WHITE, ("Consolas", -14, "bold"))
-        c.create_line(219, 35, 570, 35, fill=_LINE)
-        label(728, 35, "LOCAL   /   NODE 01", _WHITE, anchor="e")
-        for x in range(367, 731, 22):
-            for y in range(64, 330, 22):
-                c.create_line(x, y, x + 1, y, fill="#44494a")
-        for x, y in ((368, 64), (720, 64), (368, 328), (720, 328)):
-            c.create_line(x - 5, y, x + 5, y, fill=_LIGHT)
-            c.create_line(x, y - 5, x, y + 5, fill=_LIGHT)
-        for i in range(15):
-            x = 34 + i * 5
-            c.create_line(x, 91, x + 4, 84, fill=_LINE, width=2)
-        label(30, 130, "WEB", _WHITE, _DISPLAY)
-        label(30, 192, "CRAWLER", _WHITE, _DISPLAY)
-        c.create_rectangle(35, 242, 40, 264, fill=_LIME, outline="")
-        label(54, 253, "网页采集工作台", _WHITE, ("Microsoft YaHei UI", -19, "bold"))
-        label(34, 319, "WC    /    COLLECTION SYSTEM", _LIGHT)
-        # 将地形轮廓保留在画布上。每帧只更新扫过的切片。
-        terrain = _terrain()
-        for offset in (15, 8):
-            c.create_line(366, 235 + offset, 544, 316 + offset, 722, 235 + offset,
-                          fill=_LINE if offset == 15 else "#545a58")
-        c.create_polygon(366, 235, 544, 154, 722, 235, 544, 316, fill="#282b2d")
+            c.create_polygon(x, 45, x + 8, 27, x + 15, 27, x + 7, 45, fill=_INK)
+        label(81, 36, "DATA COLLECTION", font=("Consolas", -14, "bold"))
+        c.create_line(32, 61, 325, 61, fill="#b7b8b5")
+        label(325, 36, "[ 01 ]", anchor="e")
+        label(27, 121, "WEB", font=_DISPLAY)
+        label(27, 179, "CRAWLER", font=_DISPLAY)
+        c.create_rectangle(33, 230, 40, 250, fill=_INK, outline="")
+        label(53, 239, "网页采集工作台", font=("Microsoft YaHei UI", -19, "bold"))
+        for i in range(16):
+            x = 33 + i * 5
+            c.create_line(x, 321, x + 5, 312, fill=_INK, width=2)
+        label(129, 316, "LOCAL  /  WORKSTATION", "#60615e")
+
+        # 两层投影底座，斜向扫线沿数据切片行进。前侧切片自然遮挡后侧。
+        for d in (15, 8):
+            c.create_line(366, 235 + d, 544, 316 + d, 722, 235 + d, fill="#777872")
+        c.create_polygon(366, 235, 544, 154, 722, 235, 544, 316, fill=_INK)
         self._slices = []
+        terrain = _terrain()
         for i, line in enumerate(terrain):
-            shade = color("#2a2e2f", _INK, i / 48)
-            edge = color("#505956", "#98a09c", math.sin(i / 48 * math.pi))
-            c.create_polygon(*line, 544, 316, 366, 235, fill=shade, outline="")
-            item = c.create_line(*line, fill=edge, tags="scan")
-            self._slices.append((item, edge))
-        c.create_line(366, 235, 544, 316, 722, 235, fill="#838d88")
+            shade = color("#454648", "#141516", i / 48)
+            edge = color("#626367", "#d7d7d4", math.sin(i / 48 * math.pi))
+            face = c.create_polygon(0, 0, 0, 0, 0, 0, fill=shade, outline="")
+            ridge = c.create_line(0, 0, 0, 0, fill=edge, tags="scan")
+            self._slices.append((line, face, ridge, edge))
+        c.create_line(366, 235, 544, 316, 722, 235, fill=_INK, width=2)
         for x, y in ((366, 235), (544, 316), (722, 235)):
-            c.create_rectangle(x - 2, y - 2, x + 2, y + 2, fill=_LIME, outline="")
+            c.create_rectangle(x - 3, y - 3, x + 3, y + 3, fill=_INK, outline="")
         self._hot = set()
-        pos = min((y, x) for line in terrain for x, y in zip(line[::2], line[1::2]))
-        self._peak = (pos[1], pos[0])
-        x, y = self._peak
-        c.create_line(x, y - 28, x, y - 4, fill=_LIME, dash=(2, 3))
-        c.create_line(x + 8, y - 30, x + 41, y - 30, fill=_LIME)
-        label(x + 48, y - 30, "S_01", _LIME)
-        c.create_polygon(x, y - 38, x + 8, y - 30, x, y - 22, x - 8, y - 30, fill=_LIME)
-        self._ping = c.create_oval(0, 0, 1, 1, outline=_LIME)
-        c.create_oval(x - 3, y - 3, x + 3, y + 3, fill=_LIME, outline="")
-        # 底栏的刻度对应动效时间，避免伪造实际网络或采集进度。
-        c.create_rectangle(0, 350, WIDTH, HEIGHT, fill=_PANEL, outline="")
-        c.create_line(0, 350, WIDTH, 350, fill=_LINE)
-        self._status = label(34, 380, _STEPS[0], _WHITE, ("Microsoft YaHei UI", -14))
-        self._ticks = []
-        for i in range(66):
-            x = 178 + 7 * i
-            self._ticks.append(c.create_rectangle(x, 374, x + 4, 387, fill=_LINE, outline=""))
-        self._reading = label(726, 381, "000", _LIME, ("Consolas", -23, "bold"), "e")
-        c.create_rectangle(0, 0, WIDTH - 1, HEIGHT - 1, outline=_LINE)
-        self._level = 0
+        self._height = None
+        self._peak = max((p for line in terrain for p in line), key=lambda p: p[2] - p[1])
+        self._mast = c.create_line(0, 0, 1, 1, fill=_INK, dash=(3, 2))
+        self._flag = c.create_polygon(0, 0, 1, 1, 1, 0, fill=_INK)
+        self._node = label(0, 0, "S_01", _WHITE, ("Consolas", -12, "bold"))
+        self._ping = c.create_oval(0, 0, 1, 1, outline=_INK)
+        self._target = c.create_polygon(0, 0, 1, 1, 1, 0, fill=_SIGNAL, outline=_INK, width=2)
+
+        # 读数是启动过渡时间，和采集任务的实际进度分开。
+        c.create_rectangle(0, 348, WIDTH, HEIGHT, fill=_INK, outline="")
+        self._status = label(33, 379, _STEPS[0], _WHITE, ("Microsoft YaHei UI", -14, "bold"))
+        for x in range(176, 637, 10):
+            c.create_line(x, 389, x, 394 if (x - 176) % 50 == 0 else 391, fill="#777878")
+        c.create_rectangle(176, 377, 636, 381, fill="#4a4b4b", outline="")
+        self._bar = c.create_rectangle(0, 0, 1, 1, fill=_SIGNAL, outline="")
+        self._cursor = c.create_polygon(0, 0, 1, 1, 1, 0, fill=_SIGNAL)
+        self._reading = label(728, 379, "000%", _SIGNAL, ("Consolas", -24, "bold"), "e")
+        c.addtag_withtag("reading", self._reading)
+        c.create_rectangle(0, 0, WIDTH - 1, HEIGHT - 1, outline=_INK)
 
     def show(self) -> None:
         self.deiconify()
@@ -142,22 +150,42 @@ class StartupScreen(tk.Toplevel):
             return
         t = clamp(t)
         c = self._canvas
-        cut = round(14 + t * 31)
-        hot = set(range(cut - 4, cut + 3))
+        # 两道反光沿斜带上行，放在山体后方，不扫过字标。
+        for item, offset, width in zip(self._glints, (0, 36), (28, 4)):
+            y = 350 + offset - 425 * t
+            x = 546 - 175 * y / 348
+            dx = 175 * width / 348
+            c.coords(item, x, y, x + 134, y, x + 134 - dx, y + width, x - dx, y + width)
+        # 先抬升地形，再锁定峰顶。按绝对时间重算，跳帧和倒放都能复现。
+        height = .68 + .32 * ease_in_out(min(1, t / .61))
+        cut = round(6 + 42 * min(1, t / .85))
+        hot = set(range(cut - 5, min(cut + 2, len(self._slices))))
+        if self._height != height:
+            for line, face, ridge, _ in self._slices:
+                coords = [v for x, y, z in line for v in (x, y - z * height)]
+                c.coords(face, *coords, 544, 316, 366, 235)
+                c.coords(ridge, *coords)
+            self._height = height
         for i in self._hot | hot:
-            item, edge = self._slices[i]
-            intensity = 1 - abs(cut - i) / 5 if i in hot else 0
-            c.itemconfigure(item, fill=color(edge, _LIME, intensity), width=2 if i == cut else 1)
+            _, _, item, edge = self._slices[i]
+            intensity = (1 - abs(cut - i) / 6) * clamp((1 - t) / .15) if i in hot else 0
+            c.itemconfigure(item, fill=color(edge, _SIGNAL, intensity), width=2 if intensity > .9 else 1)
         self._hot = hot
-        x, y = self._peak
-        pulse = (t * 2) % 1
-        radius = 8 + pulse * 40
-        c.coords(self._ping, x - radius, y - radius * .45, x + radius, y + radius * .45)
-        c.itemconfigure(self._ping, outline=color(_LIME, _INK, pulse))
-        count = round(t * len(self._ticks))
-        for i in range(min(count, self._level), max(count, self._level)):
-            c.itemconfigure(self._ticks[i], fill=_LIME if i < count else _LINE)
-        self._level = count
+        x, base, z = self._peak
+        y = base - z * height
+        c.coords(self._mast, x, y - 4, x, y - 46)
+        c.coords(self._flag, x, y - 46, x + 53, y - 46, x + 43, y - 26, x, y - 26)
+        c.coords(self._node, x + 8, y - 36)
+        pulse = clamp((t - .27) / .58)
+        radius = 7 + pulse * 49
+        c.coords(self._ping, x - radius, y - radius * .47, x + radius, y + radius * .47)
+        c.itemconfigure(self._ping, state="normal" if 0 < pulse < 1 else "hidden",
+                        outline=color(_INK, _SIGNAL, pulse))
+        d = 6 + 4 * math.sin(math.pi * pulse)
+        c.coords(self._target, x, y - d, x + d, y, x, y + d, x - d, y)
+        pos = 176 + round(460 * t)
+        c.coords(self._bar, 176, 377, pos, 381)
+        c.coords(self._cursor, pos - 4, 366, pos + 4, 366, pos, 372)
         c.itemconfigure(self._reading, text=f"{round(t * 100):03}%")
         c.itemconfigure(self._status, text=_STEPS[min(3, int(t * 3.15))])
 

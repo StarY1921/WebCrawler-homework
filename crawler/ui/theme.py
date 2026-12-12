@@ -7,7 +7,7 @@
 
 气质参照 Penumbra：把界面当成安静的夜空——深石黑表面、发丝分割线、
 柔和的正文光。展示与章节标题走衬线，表单和密排界面走无衬线。
-酸柠檬只承担唯一信号：主操作、当前页签/索引、运行中、焦点与选中，
+信号黄只承担唯一信号：主操作、当前页签/索引、运行中、焦点与选中，
 不再铺成身份色。章节竖条、编号和普通说明回到柔白或冷灰。
 字体取《流浪地球》式的工业科幻界面感：拉丁字母和数字走加宽的方正体
 （Michroma，Eurostile / Microgramma 一路），读数用 Chakra Petch；中文标题
@@ -15,7 +15,7 @@
 日志仍用 Cascadia Code。两款拉丁字体是 SIL OFL 开源字体，随 assets/fonts/
 一起分发，用 Windows 的 AddFontResourceEx 按进程私有方式载入，不装进系统；
 缺字或载入失败时退回 Bahnschrift / Segoe UI，界面照常可用。几何上卡片约
-12px 圆角，主按钮接近胶囊，不用大面积阴影或故障色条。
+6px 圆角，主按钮接近胶囊，不用大面积阴影或故障色条。
 
 改主题只需要动这个文件；控件代码只引用名字，不写死色值。
 """
@@ -30,46 +30,46 @@ from tkinter import ttk
 from typing import Optional
 
 # 主题变体在进程启动时定稿（launcher 从 settings.json 读出来写进环境变量）。
-# 两套主题都使用中性石墨底；酸柠檬只承担信号色，不铺大面积。
+# 两套主题都使用中性石墨底；信号黄只承担信号色，不铺大面积。
 THEME_VARIANT = os.environ.get("CRAWLER_THEME", "orbital").strip().lower()
 UI_SCALE = 1.0
 
 # ---------------------------------------------------------------------------
-# 配色（石墨 · 酸柠檬 / 故障色）
+# 配色（石墨 · 信号黄）
 # ---------------------------------------------------------------------------
 
-BG = "#08080A"          # 夜空石黑：略冷，去掉旧的橄榄调
-CARD = "#141416"        # 略抬起的沉表面
-CARD_2 = "#1B1B1E"      # 抬升面板 / 悬停底色
-CARD_HOVER = "#222226"    # 次要按钮再抬升一档
-PRESS_BG = "#2A2A2F"      # 表格行按下
-INPUT_BG = "#0C0C0E"    # 输入框、文本域
+BG = "#0D0E0F"          # 夜空石黑：略冷，去掉旧的橄榄调
+CARD = "#191A1B"        # 略抬起的沉表面
+CARD_2 = "#202122"      # 抬升面板 / 悬停底色
+CARD_HOVER = "#292A2B"    # 次要按钮再抬升一档
+PRESS_BG = "#333435"      # 表格行按下
+INPUT_BG = "#111213"    # 输入框、文本域
 
-BORDER = "#2C2C32"       # 发丝边界：静，不喊
-BORDER_STRONG = "#3E3E46"  # 悬停、强调边界
-BORDER_HOVER = "#35353C"  # 输入框悬停描边
-BORDER_SOFT = "#222226"  # 静态面板边界
-DIVIDER = "#1E1E22"      # 卡片内部的发丝分隔
-TEXT = "#F4F4F5"        # 柔白主文字
-MUTED = "#9BA0AB"       # 次要文字：略带冷灰蓝
-FAINT = "#85858F"       # 最弱的辅助文字（小字号仍保持可读）
+BORDER = "#343536"       # 发丝边界：静，不喊
+BORDER_STRONG = "#48494A"  # 悬停、强调边界
+BORDER_HOVER = "#3C3D3E"  # 输入框悬停描边
+BORDER_SOFT = "#292A2B"  # 静态面板边界
+DIVIDER = "#292A2B"      # 卡片内部的发丝分隔
+TEXT = "#F4F4F2"        # 柔白主文字
+MUTED = "#A9ABAC"       # 次要文字：中性灰
+FAINT = "#909293"       # 最弱的辅助文字（小字号仍保持可读）
 
-ACCENT = "#D9F24B"      # 酸柠檬：只给主操作、当前、运行中、焦点、选中
-ACCENT_HOVER = "#E9FF73"
-ACCENT_SOFT = "#1C1D14"  # 柠檬暗底，压得更低
-ACCENT_SOFT_2 = "#2A2C18"
-ACCENT_DIM = "#4A4E1C"    # 弱化柠檬：启动进度等小面积装饰
+ACCENT = "#FFFA00"      # 信号黄：只给主操作、当前、运行中、焦点、选中
+ACCENT_HOVER = "#FFFC61"
+ACCENT_SOFT = "#222216"  # 黄色暗底，压得更低
+ACCENT_SOFT_2 = "#343216"
+ACCENT_DIM = "#635F15"    # 弱化黄色：启动进度等小面积装饰
 
-ACTION = "#D9F24B"      # 主操作：一枚柠檬胶囊
-ACTION_HOVER = "#E9FF73"
-ACTION_DISABLED = "#242428"
-ACTION_DISABLED_TEXT = "#6A6A72"
-ACTION_TEXT = "#0A0A0C"
+ACTION = "#FFFA00"      # 主操作：一枚黄色胶囊
+ACTION_HOVER = "#FFFC61"
+ACTION_DISABLED = "#2D2E2F"
+ACTION_DISABLED_TEXT = "#858687"
+ACTION_TEXT = "#151515"
 
-HEADER = "#070709"      # 顶栏
-HEADER_SUB = "#9BA0AB"
+HEADER = "#0B0C0D"      # 顶栏
+HEADER_SUB = "#A9ABAC"
 HEADER_HATCH = "#101014"  # 保留名字，顶栏不再画斜纹
-GOLD = "#D9F24B"        # 仅在真正的信号位使用
+GOLD = "#FFFA00"        # 仅在真正的信号位使用
 
 OK = "#A8D96F"
 OK_BG = "#161A12"
@@ -85,42 +85,42 @@ CYAN = "#63E8FF"
 MAGENTA = "#FF4FA3"
 
 # 浅色纸面板：参考图里灰白卡片压在深底上的做法
-LIGHT_BG = "#D9DAD0"
-LIGHT_INK = "#0A0B08"
-LIGHT_MUTED = "#54564C"
-LIGHT_LINE = "#B6B8AC"
-PAPER_HEAD = "#C7C9BD"      # 纸面表头 / 分页签
-PAPER_HOVER = "#C6C8BC"
-PAPER_PRESS = "#B9BCB0"
-PAPER_SELECT = "#141512"    # 纸上选中：墨色反白
-PAPER_SELECT_FG = "#F0F1E8"
-PAPER_BAR = "#6B741F"       # 纸上数据条：把酸柠压成橄榄墨
+LIGHT_BG = "#E5E5E2"
+LIGHT_INK = "#141414"
+LIGHT_MUTED = "#505150"
+LIGHT_LINE = "#BABBB8"
+PAPER_HEAD = "#D5D5D2"      # 纸面表头 / 分页签
+PAPER_HOVER = "#D2D2CF"
+PAPER_PRESS = "#C6C6C2"
+PAPER_SELECT = "#191A1B"    # 纸上选中：墨色反白
+PAPER_SELECT_FG = "#F2F2EF"
+PAPER_BAR = "#716B17"       # 纸上数据条：把亮黄压成橄榄墨
 
 # 日志区：更深的控制台；信息行回到纸白，只有警告/错误保留颜色
-LOG_BG = "#050506"
+LOG_BG = "#090A0B"
 LOG_FG = "#D0D0D4"
 LOG_INFO = "#DEDEE2"
-LOG_TIME = "#4A4A50"
-LOG_SELECT = "#2A2A18"
+LOG_TIME = "#838486"
+LOG_SELECT = "#343216"
 
 # 结果预览的斑马纹与选中色
-PREVIEW_ODD = "#101012"
-PREVIEW_HEAD = "#18181B"
-PREVIEW_SELECT = "#2A2C18"
-PREVIEW_SELECT_FG = "#E9FF73"
-PREVIEW_FLASH = "#222416"   # 新写入的一行短暂点亮
+PREVIEW_ODD = "#141516"
+PREVIEW_HEAD = "#202122"
+PREVIEW_SELECT = "#343216"
+PREVIEW_SELECT_FG = "#FFFC61"
+PREVIEW_FLASH = "#2D2C17"   # 新写入的一行短暂点亮
 
 # 概览趋势图与流水线画布：实底、无模糊，只比卡片底高半档
-TREND_FILL = "#202319"      # 趋势折线下的面积
-FLOW_DOT = "#2A2A30"        # 流水线画布的点阵
+TREND_FILL = "#292817"      # 趋势折线下的面积
+FLOW_DOT = "#343536"        # 流水线画布的点阵
 
 # 页面底板装饰（backdrop.py）：全部落在 BG 之上半档，避免压到正文对比度
-BACKDROP_DOT = "#151519"    # 页边距与卡片缝隙里的点阵
-BACKDROP_LINE = "#15151A"   # 刻度、轨道环
-BACKDROP_STAR = "#3C3C46"   # 稀疏亮星
-BACKDROP_GLOW = "#15170F"   # 光晕最亮处（柠檬暗底，仍比正文暗得多）
+BACKDROP_DOT = "#1C1D1E"    # 页边距与卡片缝隙里的点阵
+BACKDROP_LINE = "#1D1E1F"   # 刻度、轨道环
+BACKDROP_STAR = "#464748"   # 稀疏亮星
+BACKDROP_GLOW = "#202013"   # 光晕最亮处（黄色暗底，仍比正文暗得多）
 
-# 「冷钢灰」变体：降低柠檬饱和度，纸面板更偏冷灰。
+# 「冷钢灰」变体：降低黄色饱和度，纸面板更偏冷灰。
 _STEEL = {
     "BG": "#08090A", "CARD": "#131516", "CARD_2": "#1A1D1E",
     "CARD_HOVER": "#222627", "PRESS_BG": "#2A2E2F",
@@ -159,9 +159,9 @@ if THEME_VARIANT == "steel":
 
 # 全主题共用安静的编辑气质：发丝描边、略柔的圆角，颜色仍按 variants 走。
 FLAT_UI = True
-RADIUS = 12
+RADIUS = 12 if THEME_VARIANT == "steel" else 6
 if THEME_VARIANT != "steel":
-    HERO_BG = "#08080A"
+    HERO_BG = BG
 HERO_IMAGE = True
 
 # ---------------------------------------------------------------------------
@@ -478,7 +478,7 @@ def apply_theme(root: tk.Tk) -> None:
 
     style.configure(".", font=FONT, background=BG, foreground=TEXT)
 
-    # 输入类控件：深底、发丝描边、聚焦时用酸柠檬描边。
+    # 输入类控件：深底、发丝描边、聚焦时用信号黄描边。
     # padding 从 7 收到 5：输入框高度少 4px，任务卡在 820 高的窗口里更紧凑。
     for name in ("TEntry", "TCombobox", "TSpinbox"):
         style.configure(
@@ -535,7 +535,7 @@ def apply_theme(root: tk.Tk) -> None:
         darkcolor=[("focus", ACCENT)],
     )
 
-    # 勾选框：暗底方块，选中时整块点亮酸柠檬，像仪表面板上的指示灯
+    # 勾选框：暗底方块，选中时整块点亮信号黄，像仪表面板上的指示灯
     style.configure(
         "TCheckbutton",
         background=CARD,
